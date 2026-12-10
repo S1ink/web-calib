@@ -8,6 +8,15 @@
   // reasonably still and in focus. A large view fills the window, with the
   // captured corners overlaid. Focus and exposure can be set here, with a
   // focus sweep that finds the sharpest lens position for the board.
+  //
+  // Hands-free: both hands hold the board, so nothing after "Start camera"
+  // needs a click. Focus and exposure are remembered per camera and set at
+  // start. With no saved focus, autofocus runs for the preview and the lens is
+  // swept and locked the first time the board is held still at a middle size
+  // (no capture before that: autofocus moves the intrinsics). Then blurred
+  // views say "too close" or "too far", targets outside the sharp range are
+  // skipped, a target not reached in 30 s gives way to the next, and a beep
+  // marks each capture.
   import { onDestroy } from "svelte";
   import { includedFrames, session, solveKey, usableFrames, MIN_CORNERS } from "../lib/session.svelte";
   import { addImages, solve, solverInput, MIN_FRAMES } from "../lib/frames.svelte";
@@ -63,6 +72,52 @@
   let blurNow = $state(NaN);
   let sweeping = $state(false);
   let sweepMsg = $state("");
+  /** The lens is at a chosen position (saved, swept or set by hand), not wherever it happened to be. */
+  let focusSet = $state(false);
+  /** Board distance (mm) the lens was focused at, and the nearest/farthest distances seen blurred on either side. */
+  let focusMm = $state<number | undefined>(undefined);
+  let nearBlur = $state(0);
+  let farBlur = $state(Infinity);
+  let autoFocusLock = $state(localStorage.getItem("calibrate.autoFocusLock") !== "0");
+  let sound = $state(localStorage.getItem("calibrate.sound") !== "0");
+  $effect(() => localStorage.setItem("calibrate.autoFocusLock", autoFocusLock ? "1" : "0"));
+  $effect(() => localStorage.setItem("calibrate.sound", sound ? "1" : "0"));
+  let lastSweepTry = 0;
+  /** Board width the focus sweep wants (fraction of the image): the planner's middle size. */
+  const FOCUS_FILL: [number, number] = [0.28, 0.55];
+  let needFocus = $derived(running && autoFocusLock && !!controls.focus && !focusSet);
+
+  // Focus and exposure saved per camera, applied when it starts.
+  type Preset = { focusDistance?: number; focusMm?: number; exposureTime?: number };
+  const presetKey = (id: string) => `calibrate.camsettings.${id}`;
+  function loadPreset(id: string): Preset {
+    try {
+      return JSON.parse(localStorage.getItem(presetKey(id)) ?? "{}");
+    } catch {
+      return {};
+    }
+  }
+  function savePreset(p: Preset) {
+    if (deviceId) localStorage.setItem(presetKey(deviceId), JSON.stringify({ ...loadPreset(deviceId), ...p }));
+  }
+
+  // Sound cues (the eyes are on the board): one beep per capture, a rising pair when focus locks.
+  let audio: AudioContext | null = null;
+  function beep(freqs: number[]) {
+    if (!sound || !audio) return;
+    const t0 = audio.currentTime;
+    freqs.forEach((f, i) => {
+      const o = audio!.createOscillator(), g = audio!.createGain();
+      o.frequency.value = f;
+      const t = t0 + i * 0.13;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.25, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+      o.connect(g).connect(audio!.destination);
+      o.start(t);
+      o.stop(t + 0.12);
+    });
+  }
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const focusWord = (b: number) => (!Number.isFinite(b) ? "" : b <= BLUR_SHARP ? "sharp" : b <= BLUR_REFUSE ? "soft" : "out of focus");
   // Frames captured at one lens position calibrate that position only: warn if it has changed since.
@@ -122,7 +177,19 @@
     if (enough && session.resultKey !== solveKey()) solve();
   });
   let guideReady = $derived(!!plan && plan.key === guideKey && !plan.error);
-  let target = $derived(guideReady && plan!.targets.length ? plan!.targets[targetIdx % plan!.targets.length] : null);
+  // Targets the lens can hold sharp (once blurred distances have been seen); all of them if none qualify.
+  let reachable = $derived.by(() => {
+    if (!guideReady) return [];
+    const ok = plan!.targets.filter((t) => t.distance > nearBlur * 1.05 && t.distance < farBlur * 0.95);
+    return ok.length ? ok : plan!.targets;
+  });
+  let target = $derived(reachable.length ? reachable[targetIdx % reachable.length] : null);
+  // A target not reached in a while gives way to the next (no hand free to press N).
+  let targetShownAt = 0;
+  $effect(() => {
+    void target;
+    targetShownAt = performance.now();
+  });
   let instruction = $derived.by(() => {
     if (!target || !videoSize) return "";
     const q = target.quad;
@@ -137,15 +204,35 @@
     error = null;
     try {
       if (deviceId && !(await listCameras()).some((d) => d.deviceId === deviceId)) deviceId = "";
-      // Same camera as the frames so far: back to the lens position they were captured at.
-      const same = !!deviceId && session.camera?.deviceId === deviceId;
+      // Sounds may only start from a click: this one.
+      audio ??= new AudioContext();
+      audio.resume().catch(() => {});
       const label = devices.find((d) => d.deviceId === deviceId)?.label ?? "";
-      const cam = await cameraTimeout(openCamera(deviceId || undefined, "max", same ? session.camera!.focusDistance : undefined), label);
+      const cam = await cameraTimeout(openCamera(deviceId || undefined, "max"), label);
       stream = cam.stream;
-      if (same && session.camera!.exposureTime !== undefined) await setExposure(stream, session.camera!.exposureTime).catch(() => {});
-      controls = readControls(stream);
       settings = cam.info;
       deviceId = cam.info.deviceId;
+      // Same camera as the frames so far: back to the lens position they were captured at; otherwise this camera's saved settings.
+      const sc = session.camera;
+      const preset: Preset =
+        sc?.deviceId === deviceId && sc.focusDistance !== undefined && usableFrames().length
+          ? { focusDistance: sc.focusDistance, focusMm: sc.focusMm, exposureTime: sc.exposureTime }
+          : loadPreset(deviceId);
+      controls = readControls(stream);
+      focusSet = false;
+      focusMm = undefined;
+      nearBlur = 0;
+      farBlur = Infinity;
+      sweepMsg = "";
+      if (controls.focus) {
+        if (preset.focusDistance !== undefined) {
+          await setFocus(stream, preset.focusDistance).catch(() => {});
+          focusSet = true;
+          focusMm = preset.focusMm;
+        } else if (autoFocusLock && controls.focus.canAuto) await setFocus(stream, "auto").catch(() => {}); // a sharp preview until the lens is locked
+      }
+      if (controls.exposure && preset.exposureTime !== undefined) await setExposure(stream, preset.exposureTime).catch(() => {});
+      controls = readControls(stream);
       video!.srcObject = stream;
       await cameraTimeout(video!.play(), cam.info.label);
       videoSize = [video!.videoWidth, video!.videoHeight];
@@ -231,6 +318,12 @@
       const steady = moves.length >= MIN_CORNERS && speed < STILL * vw;
       prev = { t: now, pts };
       const sharp = !(blur > BLUR_REFUSE);
+      let fill = 0;
+      if (ids.length >= MIN_CORNERS) {
+        let x0 = Infinity, x1 = -Infinity;
+        for (let k = 0; k < corners.length; k += 2) (x0 = Math.min(x0, corners[k])), (x1 = Math.max(x1, corners[k]));
+        fill = ((x1 - x0) * (board.squaresX / (board.squaresX - 2))) / vw; // inner corners span squaresX - 2 squares
+      }
 
       let ev: Evaluation | null = null;
       if (ids.length >= MIN_CORNERS && guideReady) {
@@ -238,15 +331,46 @@
         ids.forEach((id, k) => obj.set(cornerPosition(board, id), 3 * k));
         ev = await guide.evaluate({ obj, img: Float64Array.from(corners) });
       }
+      // Learn the sharp distance range around the focus (still boards only: motion blurs too).
+      const d = ev?.ev?.distance;
+      if (focusSet && focusMm && d && steady && Number.isFinite(blur)) {
+        if (blur > BLUR_REFUSE) {
+          if (d < focusMm) nearBlur = Math.max(nearBlur, d);
+          else farBlur = Math.min(farBlur, d);
+        } else if (d < focusMm && d <= nearBlur) nearBlur = 0.95 * d;
+        else if (d > focusMm && d >= farBlur) farBlur = d / 0.95;
+      }
+      // First the focus: swept and locked as soon as the board is held still at a middle size.
+      if (needFocus && !sweeping && steady && fill >= FOCUS_FILL[0] && fill <= FOCUS_FILL[1] && now - lastSweepTry > 3000) {
+        lastSweepTry = now;
+        focusOnBoard(d);
+      }
+      if (now - targetShownAt > 30000) targetIdx++;
       const tgt = target;
       const dist = ev?.outline && tgt ? outlineDistance(ev.outline.quad, tgt.quad, [vw, vh]) : Infinity;
       const onTarget = dist < MATCH;
-      const bestGain = plan?.targets[0]?.gain ?? 0;
+      const bestGain = reachable[0]?.gain ?? 0;
       // Useful: on the target, or (anywhere) nearly as useful as the best planned pose.
-      const useful = sharp && (onTarget || (!!ev?.ev && ev.ev.gain >= Math.max(0.01, 0.5 * bestGain)));
+      const useful = sharp && !needFocus && (onTarget || (!!ev?.ev && ev.ev.gain >= Math.max(0.01, 0.5 * bestGain)));
       let reason: string;
-      if (ids.length < MIN_CORNERS) reason = "No board in view.";
-      else if (!sharp) reason = `Out of focus (blur ${blur.toFixed(1)} px): use “Focus on board”, or hold the board where it is sharp.`;
+      if (ids.length < MIN_CORNERS) reason = needFocus ? "Setting the focus first: show the board, filling about 40% of the width, and hold it still."
+          : focusSet && focusMm
+            ? `No board in view. If it is there, it may be too blurred to read: the lens is focused at about ${Math.round(focusMm / 10)} cm.`
+            : "No board in view.";
+      else if (needFocus)
+        reason =
+          fill < FOCUS_FILL[0]
+            ? "Setting the focus first: bring the board closer (to about 40% of the width) and hold it still."
+            : fill > FOCUS_FILL[1]
+              ? "Setting the focus first: move the board farther away (to about 40% of the width) and hold it still."
+              : "Setting the focus first: hold the board still…";
+      else if (!sharp)
+        reason =
+          focusMm && d
+            ? d < focusMm
+              ? `Too close for the focus (sharp at about ${Math.round(focusMm / 10)} cm): move the board farther away.`
+              : `Too far for the focus (sharp at about ${Math.round(focusMm / 10)} cm): bring the board closer.`
+            : `Out of focus (blur ${blur.toFixed(1)} px): hold the board where it is sharp.`;
       else if (!guideReady) reason = "Planning…";
       else if (!ev?.ev) reason = "Only part of the board: show at least 3 rows and 3 columns of corners.";
       else if (useful && !steady) reason = onTarget ? "On target: hold it there…" : "Useful view: hold it there…";
@@ -259,6 +383,7 @@
         lastCapture = now;
         lastPts = pts;
         await capture();
+        beep([1320]);
         flash = true;
         setTimeout(() => (flash = false), 250);
       }
@@ -376,6 +501,12 @@
   function changeFocus(v: number | "auto") {
     if (!stream) return;
     if (controls.focus) controls.focus = { ...controls.focus, auto: v === "auto", value: v === "auto" ? controls.focus.value : v };
+    // Set by hand: kept, and saved for this camera (its distance unknown). Auto: locked again by the next sweep.
+    focusSet = v !== "auto";
+    focusMm = undefined;
+    nearBlur = 0;
+    farBlur = Infinity;
+    savePreset({ focusDistance: v === "auto" ? undefined : v, focusMm: undefined });
     apply(() => setFocus(stream!, v));
   }
   // Exposure slider on a log scale (0..1000)
@@ -384,6 +515,7 @@
   function changeExposure(v: number | "auto") {
     if (!stream) return;
     if (controls.exposure) controls.exposure = { ...controls.exposure, auto: v === "auto", value: v === "auto" ? controls.exposure.value : v };
+    savePreset({ exposureTime: v === "auto" ? undefined : v });
     apply(() => setExposure(stream!, v));
   }
 
@@ -392,36 +524,43 @@
    * over the whole range, then fine around the best. The board must stay
    * where the views will be taken (focus is only right at one distance).
    */
-  async function focusOnBoard() {
+  async function focusOnBoard(boardMm?: number) {
     const f = controls.focus;
     if (!stream || !f || sweeping) return;
     sweeping = true;
-    const start = f.value;
+    const start: number | "auto" = f.auto ? "auto" : f.value;
+    boardMm ??= live?.eval?.ev?.distance;
     const tried = new Map<number, number>();
     const at = async (v: number) => {
       v = Math.min(f.max, Math.max(f.min, Math.round(v / f.step) * f.step));
       if (tried.has(v)) return;
       await setFocus(stream!, v);
-      await sleep(350); // let the lens settle and a new frame arrive
+      await sleep(300); // let the lens settle and a new frame arrive
       const m = await measure();
       const b = m.ids.length >= MIN_CORNERS && Number.isFinite(m.blur) ? m.blur : Infinity;
       tried.set(v, b);
       blurNow = m.blur;
       sweepMsg = `Focusing… lens ${v}: ${Number.isFinite(b) ? `blur ${b.toFixed(1)} px` : "no board"}`;
     };
-    const best = () => [...tried].reduce((a, b) => (b[1] < a[1] ? b : a), [start, Infinity] as [number, number]);
+    const best = () => [...tried].reduce((a, b) => (b[1] < a[1] ? b : a), [f.value, Infinity] as [number, number]);
     try {
-      const n = 12, step = (f.max - f.min) / n;
+      const n = 10, step = (f.max - f.min) / n;
       for (let i = 0; i <= n && running; i++) await at(f.min + i * step);
       const [b0] = best();
-      for (let d = -step; d <= step && running; d += step / 4) await at(b0 + d);
+      for (let d = -step; d <= step && running; d += step / 3) await at(b0 + d);
       const [b, blur] = best();
       if (!Number.isFinite(blur)) {
         await setFocus(stream!, start);
-        sweepMsg = "No board seen at any lens position: hold the board where you will capture it, then try again.";
+        sweepMsg = "No board seen at any lens position: hold the board still where you will capture it (it tries again by itself).";
       } else {
         await setFocus(stream!, b);
-        sweepMsg = `Focus set to ${b}: blur ${blur.toFixed(1)} px (${focusWord(blur)}).${blur > BLUR_SHARP ? " Still soft: try a little farther away, more light, or a larger target." : ""}`;
+        focusSet = true;
+        focusMm = boardMm;
+        nearBlur = 0;
+        farBlur = Infinity;
+        savePreset({ focusDistance: b, focusMm: boardMm });
+        beep([880, 1320]);
+        sweepMsg = `Focus locked at ${b}${boardMm ? ` (board at about ${Math.round(boardMm / 10)} cm)` : ""}: blur ${blur.toFixed(1)} px (${focusWord(blur)}).${blur > BLUR_SHARP ? " Still soft: try a little farther away, more light, or a larger target." : ""}`;
       }
     } catch (e) {
       sweepMsg = `Focus sweep failed: ${(e as Error).message}`;
@@ -446,9 +585,11 @@
           width: video.videoWidth,
           height: video.videoHeight,
           focusDistance: c.focus && !c.focus.auto ? c.focus.value : undefined,
+          focusMm: c.focus && !c.focus.auto ? focusMm : undefined,
           exposureTime: c.exposure && !c.exposure.auto ? c.exposure.value : undefined,
         };
       }
+      targetShownAt = performance.now();
       const n = session.frames.filter((f) => f.source === "webcam").length + 1;
       await addImages([{ blob, name: `webcam_${String(n).padStart(2, "0")}.jpg`, source: "webcam" }]);
     } finally {
@@ -471,10 +612,15 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="webcam" class:large>
-  {#if running && instruction}
+  {#if running && (needFocus || sweeping)}
+    <p class="banner">
+      <strong>{sweeping ? "Focusing… keep the board where it is." : "First, the focus:"}</strong>
+      {sweeping ? sweepMsg : "hold the board still, filling about 40% of the width. The lens is swept and locked by itself (about 10 s), with a rising double beep when done."}
+    </p>
+  {:else if running && instruction}
     <p class="banner">
       <strong>Next:</strong> {instruction}
-      <span class="sub">Match the yellow outline; its thick edge goes farthest from the camera. “Other target” (N) shows another.</span>
+      <span class="sub">Match the yellow outline; its thick edge goes farthest from the camera. A target not reached in 30 s gives way to the next (or press N).</span>
     </p>
   {/if}
   <div class="viewport" class:off={!running}>
@@ -508,6 +654,9 @@
       <label class="small check" title="Show the corners captured so far; shaded: parts of the image no view has reached">
         <input type="checkbox" bind:checked={showCoverage} /> Coverage
       </label>
+      <label class="small check" title="Beep on each capture, and twice when the focus locks">
+        <input type="checkbox" bind:checked={sound} /> Sound
+      </label>
     {:else}
       <button onclick={start} disabled={starting}>{starting ? "Starting…" : "Start camera"}</button>
     {/if}
@@ -527,7 +676,8 @@
           {/if}
           <input type="range" min={controls.focus.min} max={controls.focus.max} step={controls.focus.step} value={controls.focus.value} disabled={controls.focus.auto || sweeping} oninput={(e) => changeFocus(+e.currentTarget.value)} aria-label="Lens position" />
           <span class="val">{controls.focus.auto ? "auto" : controls.focus.value}</span>
-          <button onclick={focusOnBoard} disabled={sweeping} title="Hold the board where you will capture it: sweeps the lens and keeps the sharpest position">{sweeping ? "Focusing…" : "Focus on board"}</button>
+          <label class="check" title="Sweep and lock the lens by itself the first time the board is held still at a middle size (no capture before)"><input type="checkbox" bind:checked={autoFocusLock} /> Lock by itself</label>
+          <button onclick={() => focusOnBoard()} disabled={sweeping} title="Hold the board where you will capture it: sweeps the lens and keeps the sharpest position">{sweeping ? "Focusing…" : "Focus on board"}</button>
         </div>
       {/if}
       {#if controls.exposure}

@@ -43,6 +43,8 @@ export const session = $state({
     height: number;
     /** Lens position (manual focus) the frames were captured at: the calibration only holds at this focus. */
     focusDistance?: number;
+    /** Board distance (board units, mm) the lens was focused at. */
+    focusMm?: number;
     /** Fixed exposure time (100 µs units), if one was set. */
     exposureTime?: number;
   } | null,
