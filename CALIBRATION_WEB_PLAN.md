@@ -51,7 +51,7 @@ Data flow: capture/upload → detect corners (OpenCV.js or Pyodide) → keep onl
 
 ### Phase 2: Lens models that actually fit (mrcal features 1, 4, 5, 6)
 - [ ] Move the splined stereographic model from `docsfig/models.py` into the library (B-spline correction on stereographic projection, with regularization)
-- [ ] Solver: scipy `least_squares` with `jac_sparsity`, or a custom LM in TS that uses the block structure (intrinsics + 6 per frame + warp)
+- [x] Solver: custom LM in TS that uses the block structure (intrinsics + 6 per frame), done early; see `docs/ts-solver.md`. 59–212 ms in the browser, matches cv2's converged results. Board warp still to add.
 - [ ] Board warp (already in `target/warp.py`) included in the joint solve
 - [ ] Outlier rejection inside the solve (repeat kσ rejection)
 - [ ] Residual diagnostics: vector field, binned residual grid, worst frames, residual-direction plot
@@ -103,7 +103,7 @@ Data flow: capture/upload → detect corners (OpenCV.js or Pyodide) → keep onl
 - Cite mrcal (Apache-2.0); include its license notice if any code is copied
 
 ## Next session: start here
-Phase 0 is done (`docs/phase0-findings.md`). Next steps:
-1. Phase 1 MVP: pattern generator, upload/webcam input, ChArUco detection with OpenCV.js in a worker, calibrate via Pyodide `calibrateCamera` (with progress), results and export. Add the GitHub Pages deploy Action.
-2. Start the block-sparse LM solver in TS alongside it (needed for speed, and for Phase 2's splined model), using the Pyodide build as the parity oracle.
-3. Open checks from the spike: real ChArUco photo through both detectors; OpenCV.js `calibrateCameraExtended` speed; Firefox/Safari/mobile.
+Phase 0 is done (`docs/phase0-findings.md`), and the TS block-sparse solver exists (`docs/ts-solver.md`, `web/src/calib/`). Next steps:
+1. Phase 1 MVP: pattern generator, upload/webcam input, ChArUco detection with OpenCV.js in a worker, **calibrate with the TS solver**, results and export. Add the GitHub Pages deploy Action. Pyodide becomes optional (a reference and a regression oracle), so the 44 MB load is no longer on the main path.
+2. Extend the solver for Phase 2: board warp, kσ outlier rejection, the splined stereographic model, and light regularisation.
+3. Open checks from the spike: real ChArUco photo through both detectors; Firefox/Safari/mobile.

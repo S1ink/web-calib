@@ -1,0 +1,136 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { OpenCVModel } from "./lensmodels";
+import { rodrigues, rotationVector } from "./rotation";
+import { calibrate } from "./solver";
+import { fixtureViews, observedRays, paramsFromOpenCV, projectionDifference, type Fixture } from "./fixtures";
+import type { View } from "./types";
+
+const loadFixture = (name: string): Fixture =>
+  JSON.parse(readFileSync(new URL(`../../public/fixtures/${name}.json`, import.meta.url), "utf8"));
+
+/** cv2.calibrateCamera saw float32 points (MRCalibration casts them), so compare on the same inputs. */
+const asFloat32 = (views: View[]): View[] =>
+  views.map((v) => ({ obj: v.obj.map(Math.fround), img: v.img.map(Math.fround) }));
+
+describe("rotation", () => {
+  it("round-trips rotation vectors, including near 0 and near pi", () => {
+    for (const r of [
+      [0.1, -0.2, 0.3],
+      [1e-10, 0, -2e-10],
+      [0, 0, Math.PI - 1e-9],
+      [2.0, -1.0, 0.5],
+    ]) {
+      const back = rotationVector(rodrigues(r));
+      back.forEach((v, i) => expect(v).toBeCloseTo(r[i], 7));
+    }
+  });
+});
+
+describe("OpenCV lens model Jacobians", () => {
+  const model = new OpenCVModel(8);
+  const params = Float64Array.of(900, 905, 640, 480, -0.3, 0.12, 0.001, -0.002, 0.01, 0.05, -0.02, 0.01);
+  const point = [0.21, -0.13, 0.9];
+
+  it("match central finite differences", () => {
+    const out = new Float64Array(2);
+    const jp = new Float64Array(6);
+    const ji = new Float64Array(24);
+    model.project(params, point[0], point[1], point[2], out, jp, ji);
+    const a = new Float64Array(2);
+    const b = new Float64Array(2);
+    for (let c = 0; c < 3; c++) {
+      const h = 1e-7;
+      const p1 = [...point], p2 = [...point];
+      p1[c] += h; p2[c] -= h;
+      model.project(params, p1[0], p1[1], p1[2], a);
+      model.project(params, p2[0], p2[1], p2[2], b);
+      for (let r = 0; r < 2; r++) expect(jp[r * 3 + c]).toBeCloseTo((a[r] - b[r]) / (2 * h), 3);
+    }
+    for (let c = 0; c < 12; c++) {
+      const h = 1e-6 * Math.max(1, Math.abs(params[c]));
+      const q1 = Float64Array.from(params), q2 = Float64Array.from(params);
+      q1[c] += h; q2[c] -= h;
+      model.project(q1, point[0], point[1], point[2], a);
+      model.project(q2, point[0], point[1], point[2], b);
+      for (let r = 0; r < 2; r++) {
+        const fd = (a[r] - b[r]) / (2 * h);
+        expect(Math.abs(ji[r * 12 + c] - fd)).toBeLessThan(1e-5 * Math.max(1, Math.abs(fd)));
+      }
+    }
+  });
+});
+
+describe.each(["mrcal_default", "wide"])("fixture %s vs cv2.calibrateCamera", (name) => {
+  const fixture = loadFixture(name);
+  const views = asFloat32(fixtureViews(fixture));
+
+  describe.each([5, 8] as const)("OPENCV%d", (nDist) => {
+    const model = new OpenCVModel(nDist);
+    const key = `opencv${nDist}` as const;
+    const tight = fixture.opencv[key].tight;
+    const result = calibrate(views, { model, imageSize: fixture.image_size });
+    const ours = Float64Array.from(result.params);
+    const theirs = paramsFromOpenCV(tight.K, tight.dist, nDist);
+    const rays = observedRays(views, result.poses);
+    const diff = projectionDifference(model, ours, theirs, rays);
+
+    it("converges", () => {
+      console.log(
+        `${name} ${key}: TS ${result.timeMs.toFixed(0)} ms, ${result.iterations} it, rms ${result.rms.toFixed(9)} | ` +
+          `cv2 tight rms ${tight.rms.toFixed(9)} (${tight.time_s.toFixed(2)} s), cv2 default rms ${fixture.opencv[key].default.rms.toFixed(9)} ` +
+          `(${fixture.opencv[key].default.time_s.toFixed(2)} s) | proj diff vs cv2 tight: max ${diff.max.toExponential(2)} px, median ${diff.median.toExponential(2)} px`,
+      );
+      expect(result.stopReason).toBe("converged");
+    });
+
+    // OPENCV8 on the mild default lens is nearly unidentifiable: k1..k3 and
+    // k4..k6 cancel along a long, flat valley (k1 ~ k4 ~ -9 vs truth -0.08 / 0).
+    // Neither solver reaches a unique minimum there; cv2 had not stopped after
+    // 2000 iterations. Only require that we end at least as low, with
+    // projections that agree to within the 0.01 px pixel noise.
+    const degenerate = name === "mrcal_default" && nDist === 8;
+
+    it("reaches cv2's converged RMS (or lower)", () => {
+      expect(result.rms).toBeLessThanOrEqual(tight.rms * (1 + 1e-7));
+      if (!degenerate) expect(Math.abs(result.rms - tight.rms) / tight.rms).toBeLessThan(1e-6);
+    });
+
+    it("projects the observed rays like cv2's converged model", () => {
+      expect(diff.max).toBeLessThan(degenerate ? 0.02 : 1e-5);
+    });
+
+    it.skipIf(degenerate)("matches cv2's per-view RMS", () => {
+      result.perViewRms.forEach((v, i) => expect(Math.abs(v - tight.per_view_rms[i])).toBeLessThan(1e-5));
+    });
+
+    it("reports parameter standard deviations (NaN only when unidentifiable)", () => {
+      if (degenerate) return;
+      result.paramStd.forEach((s) => expect(s).toBeGreaterThan(0));
+    });
+  });
+});
+
+describe("fixed parameters", () => {
+  it("holds fixed intrinsics at their starting values", () => {
+    const fixture = loadFixture("mrcal_default");
+    const model = new OpenCVModel(5);
+    const init = model.initialParams(930, 930, 640, 480);
+    const r = calibrate(fixtureViews(fixture), { model, imageSize: fixture.image_size, init, fixed: [2, 3, 8] });
+    expect(r.params[2]).toBe(640);
+    expect(r.params[3]).toBe(480);
+    expect(r.params[8]).toBe(0);
+    expect(r.paramStd[2]).toBe(0);
+  });
+});
+
+describe("covariance", () => {
+  it("puts the true intrinsics within 4 sigma when the model is right (wide set, OPENCV8)", () => {
+    const fixture = loadFixture("wide");
+    const r = calibrate(fixtureViews(fixture), { model: new OpenCVModel(8), imageSize: fixture.image_size });
+    const truth = paramsFromOpenCV(fixture.truth.K, fixture.truth.dist, 8);
+    const z = r.params.map((p, i) => (p - truth[i]) / r.paramStd[i]);
+    console.log("wide OPENCV8 z-scores vs truth:", z.map((v) => v.toFixed(2)).join(" "));
+    z.forEach((v) => expect(Math.abs(v)).toBeLessThan(4));
+  });
+});

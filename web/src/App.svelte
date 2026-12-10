@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { WorkerMessage } from "./spike/pyodide.worker";
   import { compareWithNative, reference } from "./spike/parity";
+  import type { SolverRow } from "./spike/solver.worker";
 
   const OPENCV_JS_URLS = [
     "https://docs.opencv.org/4.11.0/opencv.js",
@@ -79,6 +80,27 @@
       ocvResults = [...ocvResults, data];
     }
     ocvRunning = false;
+  }
+
+  let solverRows = $state<SolverRow[]>([]);
+  let solverRunning = $state(false);
+  let solverError = $state<string | null>(null);
+
+  function runSolver() {
+    solverRunning = true;
+    solverRows = [];
+    solverError = null;
+    const worker = new Worker(new URL("./spike/solver.worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === "row") solverRows = [...solverRows, m.row];
+      else {
+        if (m.type === "error") solverError = m.text;
+        solverRunning = false;
+        worker.terminate();
+      }
+    };
+    worker.postMessage({ base: import.meta.env.BASE_URL });
   }
 
   function downloadResult() {
@@ -193,7 +215,51 @@
   </section>
 
   <section>
-    <h2>2. OpenCV.js (official docs.opencv.org builds)</h2>
+    <h2>2. TypeScript solver (block-sparse Levenberg–Marquardt)</h2>
+    <p>
+      Joint intrinsics + pose solve in <code>src/calib/</code>, compared with native
+      <code>cv2.calibrateCamera</code> results stored in the fixtures: OpenCV's default stopping
+      rule (30 iterations, what MRCalibration uses) and a tight one (up to 2000 iterations).
+      For reference, one OPENCV8 <code>calibrateCamera</code> on <em>mrcal_default</em> takes about 37 s in Pyodide.
+    </p>
+    <button disabled={solverRunning} onclick={runSolver}>Run TS solver</button>
+    {#if solverError}<pre class="error">{solverError}</pre>{/if}
+    {#if solverRows.length}
+      <table>
+        <thead>
+          <tr>
+            <th>Dataset</th><th>Model</th><th class="num">Points</th>
+            <th class="num">TS time (browser)</th><th class="num">Iter.</th><th class="num">TS RMS</th>
+            <th class="num">cv2 converged RMS</th><th class="num">cv2 default RMS</th><th class="num">cv2 native time (default / converged)</th>
+            <th class="num">Max projection diff vs cv2</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each solverRows as r}
+            <tr>
+              <td>{r.dataset}</td><td>{r.model}</td><td class="num">{r.points}</td>
+              <td class="num"><strong>{r.timeMs.toFixed(0)} ms</strong></td><td class="num">{r.iterations}</td>
+              <td class="num">{r.rms.toFixed(7)}</td><td class="num">{r.cvTightRms.toFixed(7)}</td>
+              <td class="num" class:bad={r.cvDefaultRms > r.cvTightRms * 1.01}>{r.cvDefaultRms.toFixed(7)}</td>
+              <td class="num">{r.cvDefaultS.toFixed(2)} s / {r.cvTightS.toFixed(2)} s</td>
+              <td class="num">{r.projDiffMaxPx.toExponential(1)} px</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      <details>
+        <summary>Fitted intrinsics ± 1σ</summary>
+        {#each solverRows as r}
+          <p><strong>{r.dataset} {r.model}</strong>:
+            {#each Object.entries(r.params) as [n, [v, s]], i}{i ? ", " : ""}{n} = {fmt(v)} ± {Number.isFinite(s) ? s.toExponential(1) : "unidentifiable"}{/each}
+          </p>
+        {/each}
+      </details>
+    {/if}
+  </section>
+
+  <section>
+    <h2>3. OpenCV.js (official docs.opencv.org builds)</h2>
     <button disabled={ocvRunning} onclick={probeOpenCvJs}>Probe OpenCV.js</button>
     {#each ocvResults as r}
       <h3><code>{r.url}</code></h3>
