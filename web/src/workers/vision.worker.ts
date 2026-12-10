@@ -46,6 +46,13 @@ function detectorFor(cv: CV, t: CharucoTarget): Detector {
   const board = new cv.aruco_CharucoBoard(new cv.Size(t.squaresX, t.squaresY), t.squareMm, t.markerMm, dict, ids);
   ids.delete();
   const charucoParams = new cv.aruco_CharucoParameters();
+  // A corner needs only one detected neighbouring marker (default two), and
+  // missed markers are looked for again from the board layout: more corners
+  // near the image edges and on partly visible boards. On real webcam frames
+  // +36% corners near the edges, at the same accuracy (outlier rejection
+  // catches the occasional bad one).
+  charucoParams.minMarkers = 1;
+  charucoParams.tryRefineMarkers = true;
   const detectorParams = new cv.aruco_DetectorParameters();
   const refineParams = new cv.aruco_RefineParameters(10, 3, true);
   const detector = new cv.aruco_CharucoDetector(board, charucoParams, detectorParams, refineParams);

@@ -32,6 +32,12 @@ export interface UncertaintyContext {
   t: Float64Array[];
   /** State covariance per unit pixel variance: H^-1 Hobs H^-1 (n x n, row-major). */
   covUnit: Float64Array;
+  /**
+   * Free-intrinsics block of H^-1 (H with regularisation): the inverse of the
+   * lens information with the board poses marginalised out. Unlike covUnit's
+   * block it is invertible even where only regularisation constrains a spline.
+   */
+  hinvFree: Float64Array;
   n: number;
 }
 
@@ -45,7 +51,12 @@ export function uncertaintyContext(
   model: LensModel,
   params: ArrayLike<number>,
   poses: Pose[],
-  options: { inliers?: Uint8Array[]; fixed?: readonly number[] } = {},
+  options: {
+    inliers?: Uint8Array[];
+    fixed?: readonly number[];
+    /** Extra information on each intrinsic (by params index, added to H's diagonal): a prior, for planning without a calibration. */
+    prior?: ArrayLike<number>;
+  } = {},
 ): UncertaintyContext {
   const p = Float64Array.from(params);
   const ni = p.length;
@@ -109,6 +120,7 @@ export function uncertaintyContext(
     }
   });
   const Hobs = H.slice();
+  if (options.prior) free.forEach((k, c) => (H[c * n + c] += options.prior![k]));
   const reg = model.regularization;
   if (reg)
     for (let i = 0; i < reg.idx.length; i++) {
@@ -123,11 +135,13 @@ export function uncertaintyContext(
   if (!cholesky(L, n)) throw new Error("The solve is degenerate: the uncertainty cannot be computed.");
   const Hinv = choleskyInverse(L, n);
   let covUnit: Float64Array;
-  if (reg) {
+  if (reg || options.prior) {
     const tmp = mul(Hinv, Hobs, n);
     covUnit = mul(tmp, Hinv, n);
   } else covUnit = Hinv;
-  return { model, params: p, free, R, t, covUnit, n };
+  const hinvFree = new Float64Array(nf * nf);
+  for (let a = 0; a < nf; a++) for (let b = 0; b < nf; b++) hinvFree[a * nf + b] = Hinv[a * n + b];
+  return { model, params: p, free, R, t, covUnit, hinvFree, n };
 }
 
 function mul(a: Float64Array, b: Float64Array, n: number): Float64Array {

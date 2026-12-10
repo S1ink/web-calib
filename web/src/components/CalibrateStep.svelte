@@ -10,6 +10,7 @@
   import SplineCorrection from "./SplineCorrection.svelte";
   import UncertaintyMap from "./UncertaintyMap.svelte";
   import { modelKey } from "../calib/models";
+  import { boardFill } from "../lib/captureGuide";
   import PerFrameChart from "./PerFrameChart.svelte";
   import ResidualScatter from "./ResidualScatter.svelte";
   import UndistortPreview from "./UndistortPreview.svelte";
@@ -18,6 +19,11 @@
   let usable = $derived(usableFrames());
   let included = $derived(includedFrames());
   let r = $derived(session.result);
+  // How much of the image the board fills in a typical view: small, far boards leave the lens shape between them to guesswork.
+  let medianFill = $derived.by(() => {
+    const f = includedFrames().map((x) => boardFill(x.corners, x.width, x.height)).sort((a, b) => a - b);
+    return f.length ? f[Math.floor(f.length / 2)] : 1;
+  });
   let upToDate = $derived(!!r && session.resultKey === solveKey());
 
   // Re-solve whenever the inputs change (solves take a fraction of a second).
@@ -154,6 +160,14 @@
             {/if}
           </tbody>
         </table>
+        {#if medianFill < 0.12}
+          <p class="callout warn small">
+            <strong>The board is small in most views</strong> (median {Math.round(medianFill * 100)}% of the image). The fit
+            can still look good (low RMS) while the lens shape away from the boards is guesswork: straight lines then
+            bend in the undistorted view. Capture close views where the board fills a third to two thirds of the
+            image width, tilted 25–35°, including near the corners. The capture guide's outlines show where.
+          </p>
+        {/if}
         <p class="muted small">
           ±1σ assumes the residuals are pure noise. If the model does not fit the lens (see the residuals),
           the real error is larger. RMS measures fit to these images, not accuracy: more parameters always lower it.
