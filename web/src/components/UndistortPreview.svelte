@@ -1,12 +1,12 @@
 <script lang="ts">
   // Before/after slider: the original frame on the left of the handle, the
   // undistorted image (same K) on the right.
-  import { LENS_MODELS } from "../calib/lensmodels";
-  import type { CalibrationOutput, ModelName } from "../lib/calibration";
+  import { lensModelFromName } from "../calib/models";
+  import type { CalibrationOutput } from "../lib/calibration";
   import type { Frame } from "../lib/session.svelte";
   import { buildUndistortMap, remap } from "../lib/undistort";
 
-  let { frames, result, model }: { frames: Frame[]; result: CalibrationOutput; model: ModelName } = $props();
+  let { frames, result, model }: { frames: Frame[]; result: CalibrationOutput; model: string } = $props();
 
   let frameId = $state<number | null>(null);
   let split = $state(50);
@@ -38,7 +38,7 @@
       bmp.close();
       const t0 = performance.now();
       const src = bctx.getImageData(0, 0, w, h);
-      const map = buildUndistortMap(LENS_MODELS[model](), r.params, w, h, scale);
+      const map = buildUndistortMap(lensModelFromName(model), r.params, w, h, scale);
       const dst = new ImageData(w, h);
       remap(src, map, dst);
       after!.getContext("2d")!.putImageData(dst, 0, 0);
@@ -66,7 +66,7 @@
   <span class="tag left">Original</span>
   <span class="tag right">Undistorted</span>
 </div>
-<p class="muted small">Straight lines in the world (the board's edges) should be straight on the right. Same focal length, so the corners of a wide lens are cropped.</p>
+<p class="muted small">Straight lines in the world (the board's edges) should be straight on the right. Same focal length as the lens at its centre, so the corners of a wide lens are cropped (the live view below can zoom out).</p>
 
 <style>
   .controls {

@@ -116,6 +116,7 @@ function solverInput(frames: Frame[]): Omit<CalibrationInput, "model"> {
   return {
     imageSize: [frames[0].width, frames[0].height],
     outlierSigma: session.outlierSigma,
+    splineNx: session.splineNx,
     views: frames.map((f) => {
       const obj = new Float64Array(f.ids.length * 3);
       f.ids.forEach((id, k) => obj.set(cornerPosition(target, id), 3 * k));
@@ -139,7 +140,7 @@ export async function compareModels(): Promise<void> {
   session.compareProgress = 0;
   session.compareError = null;
   try {
-    const r = await runComparison({ models: ["opencv4", "opencv5", "opencv8"], ...solverInput(frames) }, (p) => (session.compareProgress = p));
+    const r = await runComparison({ models: ["opencv4", "opencv5", "opencv8", "splined"], ...solverInput(frames) }, (p) => (session.compareProgress = p));
     session.comparison = { ...r, key };
   } catch (err) {
     session.compareError = String((err as Error)?.message ?? err);

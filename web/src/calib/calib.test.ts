@@ -178,38 +178,39 @@ describe("outlier rejection", () => {
   });
 });
 
+/** Synthetic captures of a 9x6-corner, 25 mm board through `truth`, with Gaussian pixel noise. */
+function synthViews(truth: OpenCVModel, params: number[], size: [number, number], n: number, noise: number, seed: number): View[] {
+  let s = seed;
+  const rand = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  const gauss = () => Math.sqrt(-2 * Math.log(rand() + 1e-12)) * Math.cos(2 * Math.PI * rand());
+  const p = Float64Array.from(params);
+  const [fx, fy, cx, cy] = params;
+  const views: View[] = [];
+  const out = new Float64Array(2);
+  while (views.length < n) {
+    const R = rodrigues([(rand() - 0.5) * 1.0, (rand() - 0.5) * 1.0, (rand() - 0.5) * 0.6]);
+    const z = 250 + 350 * rand();
+    const u = size[0] * (0.1 + 0.8 * rand()), v = size[1] * (0.1 + 0.8 * rand());
+    const T = [((u - cx) / fx) * z, ((v - cy) / fy) * z, z];
+    const obj: number[] = [], img: number[] = [];
+    for (let r = 0; r < 6; r++)
+      for (let c = 0; c < 9; c++) {
+        const P = [(c - 4) * 25, (r - 2.5) * 25, 0];
+        const X = R[0] * P[0] + R[1] * P[1] + T[0], Y = R[3] * P[0] + R[4] * P[1] + T[1], Z = R[6] * P[0] + R[7] * P[1] + T[2];
+        if (Z <= 0) continue;
+        truth.project(p, X, Y, Z, out);
+        if (out[0] < 0 || out[1] < 0 || out[0] > size[0] || out[1] > size[1]) continue;
+        obj.push(c * 25, r * 25, 0);
+        img.push(out[0] + noise * gauss(), out[1] + noise * gauss());
+      }
+    if (img.length >= 2 * 20) views.push({ obj: Float64Array.from(obj), img: Float64Array.from(img) });
+  }
+  return views;
+}
+
 describe("model comparison by cross-validation", async () => {
   const { crossValidate } = await import("./crossval");
 
-  /** Synthetic captures of a 9x6-corner, 25 mm board through `truth`, with Gaussian pixel noise. */
-  function synthViews(truth: OpenCVModel, params: number[], size: [number, number], n: number, noise: number, seed: number): View[] {
-    let s = seed;
-    const rand = () => (s = (s * 16807) % 2147483647) / 2147483647;
-    const gauss = () => Math.sqrt(-2 * Math.log(rand() + 1e-12)) * Math.cos(2 * Math.PI * rand());
-    const p = Float64Array.from(params);
-    const [fx, fy, cx, cy] = params;
-    const views: View[] = [];
-    const out = new Float64Array(2);
-    while (views.length < n) {
-      const R = rodrigues([(rand() - 0.5) * 1.0, (rand() - 0.5) * 1.0, (rand() - 0.5) * 0.6]);
-      const z = 250 + 350 * rand();
-      const u = size[0] * (0.1 + 0.8 * rand()), v = size[1] * (0.1 + 0.8 * rand());
-      const T = [((u - cx) / fx) * z, ((v - cy) / fy) * z, z];
-      const obj: number[] = [], img: number[] = [];
-      for (let r = 0; r < 6; r++)
-        for (let c = 0; c < 9; c++) {
-          const P = [(c - 4) * 25, (r - 2.5) * 25, 0];
-          const X = R[0] * P[0] + R[1] * P[1] + T[0], Y = R[3] * P[0] + R[4] * P[1] + T[1], Z = R[6] * P[0] + R[7] * P[1] + T[2];
-          if (Z <= 0) continue;
-          truth.project(p, X, Y, Z, out);
-          if (out[0] < 0 || out[1] < 0 || out[0] > size[0] || out[1] > size[1]) continue;
-          obj.push(c * 25, r * 25, 0);
-          img.push(out[0] + noise * gauss(), out[1] + noise * gauss());
-        }
-      if (img.length >= 2 * 20) views.push({ obj: Float64Array.from(obj), img: Float64Array.from(img) });
-    }
-    return views;
-  }
   const models = [new OpenCVModel(4), new OpenCVModel(5), new OpenCVModel(8)];
 
   it("prefers OPENCV5 for an OPENCV5 lens (OPENCV8 does not beat it on held-out frames)", () => {
@@ -247,5 +248,51 @@ describe("model comparison guard", async () => {
     const best = r.scores.find((s) => s.model === r.best)!;
     for (const s of r.scores) if (s.equivalent) expect(s.cvRms).toBeLessThanOrEqual(best.cvRms * 1.1);
     console.log("wide fixture:", r.scores.map((s) => `${s.model} fit ${s.fitRms.toFixed(4)} cv ${s.cvRms.toFixed(4)}${s.equivalent ? " =" : ""}`).join(", "), `-> ${r.recommended}`);
+  });
+});
+
+describe("splined stereographic model (mrcal)", async () => {
+  const { SplinedStereographicModel, parseSplineName } = await import("./splined");
+  const fx = JSON.parse(readFileSync(new URL("../../public/fixtures/mrcal_spline.json", import.meta.url), "utf8"));
+
+  it("matches mrcal.project, its point gradient and its intrinsics gradient", () => {
+    for (const c of fx.cases) {
+      const model = new SplinedStereographicModel(parseSplineName(c.lensmodel)!);
+      expect(model.name).toBe(c.lensmodel);
+      const p = Float64Array.from(c.intrinsics);
+      const n = p.length;
+      const out = new Float64Array(2), jp = new Float64Array(6), ji = new Float64Array(2 * n);
+      let maxQ = 0, maxJp = 0, maxJi = 0;
+      c.points.forEach((v: number[], i: number) => {
+        model.project(p, v[0], v[1], v[2], out, jp, ji);
+        maxQ = Math.max(maxQ, Math.abs(out[0] - c.pixels[i][0]), Math.abs(out[1] - c.pixels[i][1]));
+        for (let r = 0; r < 2; r++) {
+          for (let k = 0; k < 3; k++) maxJp = Math.max(maxJp, Math.abs(jp[3 * r + k] - c.dq_dp[i][r][k]));
+          for (let k = 0; k < n; k++) maxJi = Math.max(maxJi, Math.abs(ji[r * n + k] - c.dq_dintrinsics[i][r][k]));
+        }
+        // the support list covers every nonzero intrinsics column
+        const sup = new Set(model.support.subarray(0, model.supportCount));
+        for (let k = 0; k < n; k++) if (ji[k] !== 0 || ji[n + k] !== 0) expect(sup.has(k)).toBe(true);
+      });
+      expect(maxQ).toBeLessThan(1e-9);
+      expect(maxJp).toBeLessThan(1e-9);
+      expect(maxJi).toBeLessThan(1e-9);
+    }
+  });
+});
+
+describe("splined model solve", async () => {
+  const { splinedModelFor } = await import("./splined");
+  it("fits a wide lens to the noise floor with the core fixed, in under a few seconds", { timeout: 30000 }, () => {
+    const size: [number, number] = [1920, 1080];
+    const params = [787, 786.3, 991.6, 584.4, 0.633, 0.0584, 2e-5, 8e-5, 4e-4, 0.983, 0.191, 0.0053];
+    const views = synthViews(new OpenCVModel(8), params, size, 40, 0.2, 21);
+    const model = splinedModelFor(views, size, 10);
+    const r = calibrate(views, { model, imageSize: size, outlierSigma: 5 });
+    console.log(`${model.name}: rms ${r.rms.toFixed(4)}, ${r.iterations} iterations, ${r.timeMs.toFixed(0)} ms`);
+    expect(r.rms).toBeLessThan(0.3); // sqrt(2) * 0.2 px noise = 0.283
+    expect(r.stopReason).toBe("converged");
+    // the stereographic core is held at its staged values in the final solve
+    expect(r.paramStd.slice(0, 4)).toEqual([0, 0, 0, 0]);
   });
 });

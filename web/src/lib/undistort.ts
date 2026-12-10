@@ -1,6 +1,7 @@
-// Undistortion to a pinhole with the same K, by inverse mapping: for each output
+// Undistortion to a pinhole matching the lens at its optical axis (the same K
+// for OpenCV models), by inverse mapping: for each output
 // pixel, project its ray through the lens model and sample the source there.
-import type { LensModel } from "../calib/lensmodels";
+import { centralPinhole, type LensModel } from "../calib/lensmodels";
 
 export interface UndistortMap {
   width: number;
@@ -11,12 +12,22 @@ export interface UndistortMap {
 
 /**
  * Map for an image of size (width, height) that is the calibrated image scaled
- * by `scale` (for previews of large images). Pixel centres are at integer
+ * by `scale` (for previews of large images). The output is a pinhole camera
+ * with the same principal point and focal length times `zoom` (below 1 shows
+ * more of a wide lens's field of view). Pixel centres are at integer
  * coordinates, as in OpenCV.
  */
-export function buildUndistortMap(model: LensModel, params: number[], width: number, height: number, scale = 1): UndistortMap {
+export function buildUndistortMap(
+  model: LensModel,
+  params: number[],
+  width: number,
+  height: number,
+  scale = 1,
+  zoom = 1,
+): UndistortMap {
   const p = Float64Array.from(params);
-  const [fx, fy, cx, cy] = p;
+  const [fx0, fy0, cx, cy] = centralPinhole(model, p);
+  const fx = fx0 * zoom, fy = fy0 * zoom;
   const map = new Float32Array(width * height * 2);
   const out = new Float64Array(2);
   for (let v = 0; v < height; v++) {

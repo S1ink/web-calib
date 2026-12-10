@@ -5,6 +5,7 @@ export const MODELS = {
   opencv4: { label: "OPENCV4 (k1 k2 p1 p2)", ros: "plumb_bob" },
   opencv5: { label: "OPENCV5 (k1 k2 p1 p2 k3)", ros: "plumb_bob" },
   opencv8: { label: "OPENCV8 (rational: k1–k6 p1 p2)", ros: "rational_polynomial" },
+  splined: { label: "Splined stereographic (mrcal)", ros: null },
 } as const;
 export type ModelName = keyof typeof MODELS;
 
@@ -12,6 +13,8 @@ export interface CalibrationInput {
   model: ModelName;
   imageSize: [number, number];
   outlierSigma: number;
+  /** Control points across, for the splined model. */
+  splineNx: number;
   /** Per frame: object points (mm, flat xyz) and pixels (flat uv). */
   views: { frameId: number; obj: Float64Array; img: Float64Array }[];
 }

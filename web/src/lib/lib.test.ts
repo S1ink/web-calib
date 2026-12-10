@@ -140,3 +140,21 @@ describe("screen target", async () => {
     expect(v.getUint16(z.length - 22 + 10, true)).toBe(1);
   });
 });
+
+describe("central pinhole", async () => {
+  const { centralPinhole, OpenCVModel } = await import("../calib/lensmodels");
+  const { SplinedStereographicModel } = await import("../calib/splined");
+  it("is K for OpenCV models and the local scale for the spline", () => {
+    const p = [905, 903, 645.5, 478, -0.28, 0.095, 0.0008, -0.0005, -0.013];
+    centralPinhole(new OpenCVModel(5), p).forEach((v, i) => expect(v).toBeCloseTo(p[i], 2));
+    const m = new SplinedStereographicModel({ nx: 8, ny: 6, fovXDeg: 120 });
+    const q = Float64Array.from(m.initialParams(700, 700, 640, 480));
+    // a constant spline offset moves the centre; a uniform x scale changes fx
+    for (let iy = 0; iy < 6; iy++) for (let ix = 0; ix < 8; ix++) { q[m.ctrl(ix, iy)] = 0.01 + 0.1 * ((ix - 3.5) * m.h); }
+    const [fx, fy, cx, cy] = centralPinhole(m, q);
+    expect(fx).toBeCloseTo(700 * 1.1, 0);
+    expect(fy).toBeCloseTo(700, 0);
+    expect(cx).toBeCloseTo(640 + 7, 1);
+    expect(cy).toBeCloseTo(480, 3);
+  });
+});

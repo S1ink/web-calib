@@ -1,10 +1,9 @@
 <script lang="ts">
   import { session } from "../lib/session.svelte";
-  import { download, toJson, toOpenCVYaml, toRosYaml } from "../lib/export";
-  import type { ModelName } from "../lib/calibration";
+  import { download, opencvRepresentable, toCameramodel, toJson, toOpenCVYaml, toRosYaml } from "../lib/export";
 
   let cameraName = $state("camera");
-  let format = $state<"opencv" | "json" | "ros">("opencv");
+  let format = $state<"opencv" | "json" | "ros" | "mrcal">("opencv");
 
   const formats = {
     opencv: { label: "OpenCV YAML", file: "calibration_opencv.yaml", type: "application/x-yaml", fn: toOpenCVYaml,
@@ -13,11 +12,18 @@
       note: "Includes parameter standard deviations and per-frame RMS." },
     ros: { label: "ROS camera_info", file: "camera_info.yaml", type: "application/x-yaml", fn: toRosYaml,
       note: "For camera_info_manager / camera_calibration_parsers. OPENCV8 exports as rational_polynomial." },
+    mrcal: { label: "mrcal", file: "camera.cameramodel", type: "text/plain", fn: toCameramodel,
+      note: "mrcal.cameramodel('camera.cameramodel'); works with mrcal-show-*, mrcal-reproject-image and friends." },
   } as const;
+  const needsOpenCV = (k: string) => k === "opencv" || k === "ros";
+  let representable = $derived(!!session.result && opencvRepresentable(session.result));
+  $effect(() => {
+    if (!representable && needsOpenCV(format)) format = "mrcal";
+  });
 
   let text = $derived(
     session.result
-      ? formats[format].fn({ result: session.result, model: session.result.model as ModelName, target: $state.snapshot(session.target), cameraName })
+      ? formats[format].fn({ result: session.result, target: $state.snapshot(session.target), cameraName })
       : "",
   );
 </script>
@@ -27,7 +33,7 @@
     <h1>Export</h1>
     {#if session.result}
       <p class="lead">
-        {session.result.model.toUpperCase()}, RMS {session.result.rms.toFixed(4)} px, {session.result.frameIds.length} frames,
+        {session.result.model.startsWith("LENSMODEL_") ? session.result.model : session.result.model.toUpperCase()}, RMS {session.result.rms.toFixed(4)} px, {session.result.frameIds.length} frames,
         {session.result.imageSize[0]} × {session.result.imageSize[1]}.
       </p>
     {/if}
@@ -40,7 +46,14 @@
       <div class="toolbar">
         <div class="segmented" role="tablist">
           {#each Object.entries(formats) as [k, f]}
-            <button role="tab" aria-selected={format === k} class:active={format === k} onclick={() => (format = k as typeof format)}>{f.label}</button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={format === k}
+              class:active={format === k}
+              disabled={!representable && needsOpenCV(k)}
+              title={!representable && needsOpenCV(k) ? "Splined models cannot be written in this format" : undefined}
+              onclick={() => (format = k as typeof format)}>{f.label}</button>
           {/each}
         </div>
         <label>Camera name <input bind:value={cameraName} /></label>
@@ -48,6 +61,9 @@
         <button onclick={() => navigator.clipboard.writeText(text)}>Copy</button>
       </div>
       <p class="muted small">{formats[format].note}</p>
+      {#if !representable}
+        <p class="muted small">OpenCV YAML and ROS camera_info only hold OpenCV's polynomial models; use mrcal or JSON for a splined model.</p>
+      {/if}
       <pre class="code">{text}</pre>
     </div>
   {/if}

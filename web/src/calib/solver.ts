@@ -126,7 +126,9 @@ export function calibrate(views: View[], options: CalibrateOptions): Calibration
     }
   }
   const active = views.map((v) => new Uint8Array(v.img.length / 2).fill(1));
-  let result = refine(views, options, params, R, t, userFixed, true, active);
+  // Models may fix some intrinsics in the final solve, but only after staging (or init) gave them values.
+  const finalFixed = staged || options.init instanceof Float64Array ? [...userFixed, ...(model.finalFixed ?? [])] : userFixed;
+  let result = refine(views, options, params, R, t, finalFixed, true, active);
   iterations += result.iterations;
   rmsHistory.push(...result.rmsHistory);
   let threshold = 0;
@@ -154,7 +156,7 @@ export function calibrate(views: View[], options: CalibrateOptions): Calibration
         }
       });
       if (!changed) break;
-      result = refine(views, options, params, R, t, userFixed, true, active);
+      result = refine(views, options, params, R, t, finalFixed, true, active);
       iterations += result.iterations;
       rmsHistory.push(...result.rmsHistory);
     }
@@ -271,10 +273,29 @@ function refine(
   const trialR = new Float64Array(9 * nv);
   const trialT = new Float64Array(3 * nv);
   const dR = new Float64Array(9);
+  const sparse = !!model.support;
+  /** Per view, which intrinsics rows of W are nonzero (all for dense models). */
+  const allRows = Int32Array.from({ length: ni }, (_, a) => a);
+  const viewRows: Int32Array[] = views.map(() => allRows);
+  const rowMark = new Uint8Array(ni);
 
-  /** Sum of squared residuals; Infinity if any point is behind the camera. */
-  function cost(p: Float64Array, Rs: Float64Array, ts: Float64Array, perView?: number[]): number {
+  const reg = model.regularization;
+  /** Sum of squared regularisation residuals (0 for models without). */
+  function regCost(p: Float64Array): number {
+    if (!reg) return 0;
     let total = 0;
+    for (let i = 0; i < reg.idx.length; i++) {
+      const idx = reg.idx[i], c = reg.coef[i];
+      let r = 0;
+      for (let k = 0; k < idx.length; k++) r += c[k] * p[idx[k]];
+      total += r * r;
+    }
+    return total;
+  }
+
+  /** Sum of squared residuals plus regularisation; Infinity if any point is behind the camera. */
+  function cost(p: Float64Array, Rs: Float64Array, ts: Float64Array, perView?: number[]): number {
+    let total = regCost(p);
     for (let j = 0; j < nv; j++) {
       const { obj, img } = views[j];
       const r = 9 * j, q = 3 * j;
@@ -325,14 +346,30 @@ function refine(
           jpose[o + 5] = j2;
         }
         for (const f of fixed) { ji[f] = 0; ji[ni + f] = 0; }
-        // U += Ji^T Ji, gi += Ji^T e
-        for (let a = 0; a < ni; a++) {
-          const ja0 = ji[a], ja1 = ji[ni + a];
-          if (ja0 === 0 && ja1 === 0) continue;
-          gi[a] += ja0 * e0 + ja1 * e1;
-          for (let b = a; b < ni; b++) U[a * ni + b] += ja0 * ji[b] + ja1 * ji[ni + b];
-          // W += Ji^T Jpose
-          for (let b = 0; b < POSE; b++) W[Wj + a * POSE + b] += ja0 * jpose[b] + ja1 * jpose[6 + b];
+        if (sparse) {
+          const sup = model.support!, ns = model.supportCount!;
+          for (let x = 0; x < ns; x++) {
+            const a = sup[x];
+            const ja0 = ji[a], ja1 = ji[ni + a];
+            if (ja0 === 0 && ja1 === 0) continue;
+            rowMark[a] = 1;
+            gi[a] += ja0 * e0 + ja1 * e1;
+            for (let y = 0; y < ns; y++) {
+              const b = sup[y];
+              if (b >= a) U[a * ni + b] += ja0 * ji[b] + ja1 * ji[ni + b];
+            }
+            for (let b = 0; b < POSE; b++) W[Wj + a * POSE + b] += ja0 * jpose[b] + ja1 * jpose[6 + b];
+          }
+        } else {
+          // U += Ji^T Ji, gi += Ji^T e
+          for (let a = 0; a < ni; a++) {
+            const ja0 = ji[a], ja1 = ji[ni + a];
+            if (ja0 === 0 && ja1 === 0) continue;
+            gi[a] += ja0 * e0 + ja1 * e1;
+            for (let b = a; b < ni; b++) U[a * ni + b] += ja0 * ji[b] + ja1 * ji[ni + b];
+            // W += Ji^T Jpose
+            for (let b = 0; b < POSE; b++) W[Wj + a * POSE + b] += ja0 * jpose[b] + ja1 * jpose[6 + b];
+          }
         }
         // V += Jpose^T Jpose, gp += Jpose^T e
         for (let a = 0; a < POSE; a++) {
@@ -343,6 +380,24 @@ function refine(
       }
       for (let a = 0; a < POSE; a++) for (let b = 0; b < a; b++) V[Vj + a * 6 + b] = V[Vj + b * 6 + a];
       if (!viewOn[j]) for (let a = 0; a < POSE; a++) V[Vj + a * 7] = 1;
+      if (sparse) {
+        const rows: number[] = [];
+        for (let a = 0; a < ni; a++) if (rowMark[a]) { rows.push(a); rowMark[a] = 0; }
+        viewRows[j] = Int32Array.from(rows);
+      }
+    }
+    if (reg) {
+      // Linear residuals r = c . p[idx]: U += c c^T, gi += c r
+      for (let i = 0; i < reg.idx.length; i++) {
+        const idx = reg.idx[i], c = reg.coef[i];
+        let r = 0;
+        for (let k = 0; k < idx.length; k++) r += c[k] * params[idx[k]];
+        for (let k = 0; k < idx.length; k++) {
+          const a = idx[k];
+          gi[a] += c[k] * r;
+          for (let l = 0; l < idx.length; l++) if (idx[l] >= a) U[a * ni + idx[l]] += c[k] * c[l];
+        }
+      }
     }
     for (let a = 0; a < ni; a++) for (let b = 0; b < a; b++) U[a * ni + b] = U[b * ni + a];
     for (const f of fixed) U[f * ni + f] = 1;
@@ -364,16 +419,17 @@ function refine(
       const inv = choleskyInverse(Vj, POSE);
       Vinv.set(inv, 36 * j);
       const Wj = ni * POSE * j;
-      // WVinv = W_j V_j^-1
-      for (let a = 0; a < ni; a++)
+      const rows = viewRows[j];
+      // WVinv = W_j V_j^-1 (rows of W_j outside `rows` are zero)
+      for (const a of rows)
         for (let b = 0; b < POSE; b++) {
           let s = 0;
           for (let c = 0; c < POSE; c++) s += W[Wj + a * POSE + c] * inv[c * 6 + b];
           WVinv[a * POSE + b] = s;
         }
       // S -= WVinv W_j^T ; rhs -= WVinv * (-gp_j)
-      for (let a = 0; a < ni; a++) {
-        for (let b = 0; b < ni; b++) {
+      for (const a of rows) {
+        for (const b of rows) {
           let s = 0;
           for (let c = 0; c < POSE; c++) s += WVinv[a * POSE + c] * W[Wj + b * POSE + c];
           S[a * ni + b] -= s;
@@ -424,7 +480,8 @@ function refine(
   // ---- LM loop (Nielsen damping update) ----
   let F = cost(params, R, t);
   if (!Number.isFinite(F)) throw new Error("Initial poses put target points behind the camera");
-  const rmsHistory = [Math.sqrt(F / nPoints)];
+  const dataRms = (total: number, p: Float64Array) => Math.sqrt(Math.max(0, total - regCost(p)) / nPoints);
+  const rmsHistory = [dataRms(F, params)];
   let lambda = 1e-3;
   let nu = 2;
   let iterations = 0;
@@ -461,11 +518,11 @@ function refine(
       t.set(trialT);
       const relative = (F - Fnew) / F;
       F = Fnew;
-      rmsHistory.push(Math.sqrt(F / nPoints));
+      rmsHistory.push(dataRms(F, params));
       lambda *= Math.max(1 / 3, 1 - (2 * rho - 1) ** 3);
       nu = 2;
       needBuild = true;
-      if (final) options.onIteration?.({ iteration: iterations, rms: Math.sqrt(F / nPoints), lambda });
+      if (final) options.onIteration?.({ iteration: iterations, rms: dataRms(F, params), lambda });
       if (relative < costTolerance) { stopReason = "converged"; break; }
     } else {
       lambda *= nu;
@@ -479,7 +536,7 @@ function refine(
   buildNormalEquations();
   const covUnit = solveStep(0, true);
   const dof = Math.max(1, 2 * nPoints - (ni - fixed.size) - POSE * viewOn.filter(Boolean).length);
-  const sigma2 = F / dof;
+  const sigma2 = Math.max(0, F - regCost(params)) / dof;
   const covariance = covUnit ? Array.from(covUnit, (v) => v * sigma2) : new Array(ni * ni).fill(NaN);
   for (const f of fixed) for (let a = 0; a < ni; a++) { covariance[f * ni + a] = 0; covariance[a * ni + f] = 0; }
   const perViewRms: number[] = [];
@@ -494,7 +551,7 @@ function refine(
     params: Array.from(params),
     paramStd: Array.from({ length: ni }, (_, a) => Math.sqrt(Math.max(0, covariance[a * ni + a]))),
     covariance,
-    rms: Math.sqrt(F / nPoints),
+    rms: dataRms(F, params),
     perViewRms,
     poses,
     iterations,

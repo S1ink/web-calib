@@ -179,6 +179,10 @@ def main():
         print("\nNo calibration result in the session; detection check only.")
         return
     model = result["model"]
+    if model not in FLAGS:
+        print(f"\n{model}: OpenCV cannot fit this model, so only the detections are checked. "
+              "Export it as an mrcal .cameramodel to use it with mrcal.")
+        return
     size = tuple(result["imageSize"])
     browser = np.array(result["params"])
     names = result["paramNames"]

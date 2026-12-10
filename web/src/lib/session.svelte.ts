@@ -33,6 +33,8 @@ export const session = $state({
   model: "opencv5" as ModelName,
   /** Reject corners with residuals above k sigma (0 = off). */
   outlierSigma: 5,
+  /** Spline density (control points across) for the splined model. */
+  splineNx: 12,
   frames: [] as Frame[],
   result: null as CalibrationOutput | null,
   /** solveKey() of the inputs that produced `result`. */
@@ -71,6 +73,7 @@ export const solveKey = () => [session.model, compareKey()].join("|");
 export const compareKey = () =>
   [
     session.outlierSigma,
+    session.splineNx,
     session.target.squaresX,
     session.target.squaresY,
     session.target.squareMm,

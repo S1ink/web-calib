@@ -1,7 +1,9 @@
 <script lang="ts">
   // Lens model comparison by cross-validation: which model predicts frames it
   // was not fitted to best, and the simplest one that is as good.
-  import { MODELS, type ModelName } from "../lib/calibration";
+  import { MODELS } from "../lib/calibration";
+  import { modelKey } from "../calib/models";
+  import { parseSplineName } from "../calib/splined";
   import { MIN_COMPARE_FRAMES, compareModels } from "../lib/frames.svelte";
   import { compareKey, includedFrames, session } from "../lib/session.svelte";
 
@@ -9,7 +11,10 @@
   let current = $derived(!!c && c.key === compareKey());
   let enough = $derived(includedFrames().length >= MIN_COMPARE_FRAMES);
   const coefficients = (n: number) => n - 4;
-  const label = (m: string) => MODELS[m as ModelName]?.label ?? m;
+  const label = (m: string) => {
+    const sp = parseSplineName(m);
+    return sp ? `Splined stereographic (${sp.nx}×${sp.ny})` : MODELS[modelKey(m)].label;
+  };
 </script>
 
 <div class="head">
@@ -66,10 +71,10 @@
               {/if}
             </td>
             <td class="use">
-              {#if session.model === s.model}
+              {#if session.model === modelKey(s.model)}
                 <span class="muted small">in use</span>
               {:else}
-                <button type="button" class="small-btn" onclick={() => (session.model = s.model as ModelName)}>Use</button>
+                <button type="button" class="small-btn" onclick={() => (session.model = modelKey(s.model))}>Use</button>
               {/if}
             </td>
           </tr>

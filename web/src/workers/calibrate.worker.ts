@@ -1,13 +1,14 @@
 /// <reference lib="webworker" />
 import { LENS_MODELS } from "../calib/lensmodels";
+import { splinedModelFor } from "../calib/splined";
 import { rodrigues } from "../calib/rotation";
 import { calibrate } from "../calib/solver";
 import type { CalibrationInput, CalibrationOutput } from "../lib/calibration";
 
 self.onmessage = (e: MessageEvent<CalibrationInput>) => {
   try {
-    const { model: name, imageSize, views, outlierSigma } = e.data;
-    const model = LENS_MODELS[name]();
+    const { model: name, imageSize, views, outlierSigma, splineNx } = e.data;
+    const model = name === "splined" ? splinedModelFor(views, imageSize, splineNx) : LENS_MODELS[name]();
     const r = calibrate(views, { model, imageSize, outlierSigma });
     const params = Float64Array.from(r.params);
     const R = new Float64Array(9);

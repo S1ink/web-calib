@@ -6,6 +6,9 @@
   import CoverageMap from "./CoverageMap.svelte";
   import FrameViewer from "./FrameViewer.svelte";
   import ModelComparison from "./ModelComparison.svelte";
+  import LiveUndistort from "./LiveUndistort.svelte";
+  import SplineCorrection from "./SplineCorrection.svelte";
+  import { modelKey } from "../calib/models";
   import PerFrameChart from "./PerFrameChart.svelte";
   import ResidualScatter from "./ResidualScatter.svelte";
   import UndistortPreview from "./UndistortPreview.svelte";
@@ -46,9 +49,10 @@
   }
 
   const fmt = (v: number) => (Math.abs(v) >= 10 ? v.toFixed(2) : Math.abs(v) >= 0.01 ? v.toFixed(5) : v.toExponential(3));
+  let splined = $derived(!!r && modelKey(r.model) === "splined");
   const truthParams = $derived.by(() => {
     const t = session.sampleTruth;
-    if (!t) return null;
+    if (!t || splined) return null;
     return [t.K[0][0], t.K[1][1], t.K[0][2], t.K[1][2], ...t.dist];
   });
 </script>
@@ -69,6 +73,14 @@
         {#each Object.entries(MODELS) as [k, m]}<option value={k}>{m.label}</option>{/each}
       </select>
     </label>
+    {#if session.model === "splined"}
+      <label>
+        Spline density
+        <select bind:value={session.splineNx}>
+          {#each [8, 10, 12, 16, 20] as n}<option value={n}>{n} control points across</option>{/each}
+        </select>
+      </label>
+    {/if}
     <label>
       Outlier rejection
       <select bind:value={session.outlierSigma}>
@@ -122,13 +134,23 @@
           </thead>
           <tbody>
             {#each r.paramNames as name, i}
+              {#if !splined || i < 4}
               <tr>
                 <td><code>{name}</code></td>
                 <td class="num">{fmt(r.params[i])}</td>
-                <td class="num muted">{Number.isFinite(r.paramStd[i]) ? fmt(r.paramStd[i]) : "unidentifiable"}</td>
+                <td class="num muted">
+                  {splined ? "fixed (core)" : Number.isFinite(r.paramStd[i]) ? fmt(r.paramStd[i]) : "unidentifiable"}
+                </td>
                 {#if truthParams}<td class="num muted">{truthParams[i] !== undefined ? fmt(truthParams[i]) : "0"}</td>{/if}
               </tr>
+              {/if}
             {/each}
+            {#if splined}
+              <tr>
+                <td><code>spline</code></td>
+                <td class="num" colspan={truthParams ? 3 : 2}>{r.paramNames.length - 4} coefficients (correction plot below)</td>
+              </tr>
+            {/if}
           </tbody>
         </table>
         <p class="muted small">
@@ -155,6 +177,13 @@
       </div>
     </div>
 
+    {#if splined}
+      <div class="panel" class:stale={!upToDate}>
+        <h2>Spline correction</h2>
+        <SplineCorrection result={r} />
+      </div>
+    {/if}
+
     <div class="panel">
       <ModelComparison />
     </div>
@@ -171,8 +200,13 @@
       </div>
       <div class="panel">
         <h2>Undistortion preview</h2>
-        <UndistortPreview frames={included} result={r} model={r.model as ModelName} />
+        <UndistortPreview frames={included} result={r} model={r.model} />
       </div>
+    </div>
+
+    <div class="panel" class:stale={!upToDate}>
+      <h2>Live undistortion</h2>
+      <LiveUndistort result={r} model={r.model} />
     </div>
   {/if}
 </section>

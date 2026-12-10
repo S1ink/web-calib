@@ -2,7 +2,7 @@
 //
 // A LensModel owns a flat intrinsics vector. The solver only needs project():
 // the pixel, d(pixel)/d(point in camera frame) and d(pixel)/d(intrinsics).
-// Later models (splined stereographic) plug in through the same interface.
+// The splined stereographic model (splined.ts) plugs in through the same interface.
 
 export interface LensModel {
   readonly name: string;
@@ -30,6 +30,43 @@ export interface LensModel {
    * when every coefficient starts free.
    */
   readonly stages: readonly (readonly number[])[];
+  /**
+   * Optional, for models with many intrinsics of which each projection touches
+   * few (splines): after project() with ji, the indices of the intrinsics with
+   * nonzero Jacobian entries are support[0 .. supportCount). ji is still written
+   * densely (zeros elsewhere).
+   */
+  readonly support?: Int32Array;
+  /**
+   * Optional: intrinsics held at their staged values in the final solve. The
+   * splined model fixes its stereographic core there, since the spline can
+   * absorb any constant or linear change of fx, fy, cx, cy exactly (a gauge
+   * freedom that otherwise makes LM crawl).
+   */
+  readonly finalFixed?: readonly number[];
+  readonly supportCount?: number;
+  /**
+   * Optional regularisation: extra residuals, each linear in the intrinsics,
+   * r_i = sum_k coef[i][k] * params[idx[i][k]] (in pixels). Added to the cost
+   * the solver minimises, not to the reported RMS.
+   */
+  readonly regularization?: { idx: Int32Array[]; coef: Float64Array[] };
+}
+
+/**
+ * The pinhole camera that agrees with the lens at its optical axis: (fx, fy) =
+ * d(pixel)/d(x/z, y/z) and (cx, cy) = the image of the axis. For OpenCV models
+ * this is params[0..3]; for the splined model the core alone is not (the spline
+ * changes the scale near the centre too). Used as the output camera when undistorting.
+ */
+export function centralPinhole(model: LensModel, params: number[] | Float64Array): [number, number, number, number] {
+  const p = Float64Array.from(params);
+  const q0 = new Float64Array(2), qx = new Float64Array(2), qy = new Float64Array(2);
+  const e = 1e-4;
+  model.project(p, 0, 0, 1, q0);
+  model.project(p, e, 0, 1, qx);
+  model.project(p, 0, e, 1, qy);
+  return [(qx[0] - q0[0]) / e, (qy[1] - q0[1]) / e, q0[0], q0[1]];
 }
 
 /**

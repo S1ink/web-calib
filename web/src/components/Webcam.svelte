@@ -5,6 +5,7 @@
   import { session } from "../lib/session.svelte";
   import { addImages } from "../lib/frames.svelte";
   import { vision } from "../lib/vision";
+  import { listCameras, openCamera } from "../lib/camera";
 
   let video = $state<HTMLVideoElement>();
   let overlay = $state<HTMLCanvasElement>();
@@ -21,33 +22,14 @@
   async function start() {
     error = null;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          deviceId: deviceId ? { exact: deviceId } : undefined,
-          width: { ideal: 4096 },
-          height: { ideal: 2160 },
-        },
-        audio: false,
-      });
-      const track = stream.getVideoTracks()[0];
-      let focus = "not adjustable in this browser";
-      // Autofocus changes the intrinsics between frames. Lock it if the browser allows.
-      const caps = (track.getCapabilities?.() ?? {}) as MediaTrackCapabilities & { focusMode?: string[] };
-      if (caps.focusMode?.includes("manual")) {
-        try {
-          await track.applyConstraints({ advanced: [{ focusMode: "manual" } as MediaTrackConstraintSet] });
-          focus = "locked (manual)";
-        } catch {
-          focus = "could not lock";
-        }
-      } else if (caps.focusMode?.length) focus = `modes: ${caps.focusMode.join(", ")}`;
-      const s = track.getSettings();
-      settings = { width: s.width ?? 0, height: s.height ?? 0, focus };
+      const cam = await openCamera(deviceId || undefined);
+      stream = cam.stream;
+      settings = { width: cam.info.width, height: cam.info.height, focus: cam.info.focus };
       video!.srcObject = stream;
       await video!.play();
       running = true;
-      devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
-      deviceId ||= s.deviceId ?? "";
+      devices = await listCameras();
+      deviceId ||= cam.info.deviceId;
       loop();
     } catch (e) {
       error = (e as Error).name === "NotAllowedError" ? "Camera permission was denied." : String((e as Error).message ?? e);
