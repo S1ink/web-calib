@@ -8,6 +8,7 @@
   import ModelComparison from "./ModelComparison.svelte";
   import LiveUndistort from "./LiveUndistort.svelte";
   import SplineCorrection from "./SplineCorrection.svelte";
+  import UncertaintyMap from "./UncertaintyMap.svelte";
   import { modelKey } from "../calib/models";
   import PerFrameChart from "./PerFrameChart.svelte";
   import ResidualScatter from "./ResidualScatter.svelte";
@@ -183,6 +184,11 @@
         <SplineCorrection result={r} />
       </div>
     {/if}
+
+    <div class="panel" class:stale={!upToDate}>
+      <h2>How far to trust it: projection uncertainty</h2>
+      <UncertaintyMap result={r} />
+    </div>
 
     <div class="panel">
       <ModelComparison />

@@ -296,3 +296,37 @@ describe("splined model solve", async () => {
     expect(r.paramStd.slice(0, 4)).toEqual([0, 0, 0, 0]);
   });
 });
+
+describe("projection uncertainty (mrcal mean-pcam)", async () => {
+  const { uncertaintyContext, projectionCovariance, worstDirectionStdev } = await import("./uncertainty");
+  const { lensModelFromName } = await import("./models");
+  const fx = JSON.parse(readFileSync(new URL("../../public/fixtures/mrcal_uncertainty.json", import.meta.url), "utf8"));
+
+  for (const c of fx.cases) {
+    it(`matches mrcal.projection_uncertainty for ${c.lensmodel}`, () => {
+      const model = lensModelFromName(c.lensmodel.replace("LENSMODEL_", "").toLowerCase());
+      const views: View[] = c.views.map((v: { obj: number[]; img: number[] }) => ({ obj: Float64Array.from(v.obj), img: Float64Array.from(v.img) }));
+      const r = calibrate(views, { model, imageSize: c.imageSize });
+      // same optimum as mrcal
+      r.params.slice(0, 4).forEach((v, i) => expect(Math.abs(v - c.mrcal_intrinsics[i])).toBeLessThan(0.05));
+      const ctx = uncertaintyContext(views, model, r.params, r.poses);
+      let worst = 0, n = 0;
+      const ratios: number[] = [];
+      for (const [key, range] of [["infinity", Infinity], ["range", c.range_mm]] as const) {
+        c.pixels.forEach((q: number[], i: number) => {
+          const ref = c.uncertainty[key][i];
+          if (ref.some((x: number) => !Number.isFinite(x))) return; // mrcal could not unproject there
+          const cov = projectionCovariance(ctx, q[0], q[1], range, c.sigma);
+          expect(cov).not.toBeNull();
+          const ratio = worstDirectionStdev(cov!) / worstDirectionStdev(ref);
+          ratios.push(ratio);
+          worst = Math.max(worst, Math.abs(ratio - 1));
+          n++;
+        });
+      }
+      ratios.sort((a, b) => a - b);
+      console.log(`${c.lensmodel}: ${n} pixels, worst-direction stdev ratio to mrcal ${ratios[0].toFixed(4)}..${ratios[ratios.length - 1].toFixed(4)}`);
+      expect(worst).toBeLessThan(0.1); // the plan's "done when": within about 10%
+    });
+  }
+});

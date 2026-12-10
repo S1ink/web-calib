@@ -67,9 +67,9 @@ Data flow: capture/upload → detect corners (OpenCV.js or Pyodide) → keep onl
 - Done when: reproduces the README numbers on synthetic data (spline 11×8 true error ≈0.07 px)
 
 ### Phase 3: Knowing how far to trust it (mrcal features 2, 3, 7)
-- [ ] Covariance-based projection uncertainty (propagate pixel noise through the solve; account for the reference frame shifting between solves). Keep bootstrap as a check.
-- [ ] Uncertainty map over the image, and uncertainty vs. range
-- [ ] Valid-intrinsics region: contour where uncertainty and residuals are below a threshold; draw it and export it
+- [x] Covariance-based projection uncertainty: mrcal's mean-pcam method (`calib/uncertainty.ts`). Var(b) = σ²H⁻¹HₒH⁻¹ over free intrinsics + board poses, then average over boards when re-projecting, which handles the reference frame shifting between solves. σ per axis from the residuals, as mrcal does. **Done-when met:** on mrcal-generated synthetic data (`web/spike/export_uncertainty_fixture.py`) the worst-direction σ matches `mrcal.projection_uncertainty` to a ratio of 1.0000–1.0001 at every pixel, OPENCV5 and OPENCV8, at 1 m and at infinity. Bootstrap check not done (the exact match made it less urgent).
+- [x] Uncertainty map over the image, at infinity and at the boards' median distance; computed with every solve (75 ms OPENCV8, 0.3 s spline). Hover tooltip, log colour scale, threshold contour, and a capture hint from each image ninth's worst cell. Real webcam (OPENCV8): 0.23–0.30 px over most of the image at infinity, 6.6 px in the uncovered top-left corner; the spline: median 0.40 px, 95% within 1 px (vs 99%).
+- [ ] Valid-intrinsics region: the contour is drawn; still to do: polygon export (mrcal `valid_intrinsics_region`) and including residuals
 - [ ] Calibration comparison (`show-projection-diff` style): split A/B or two sessions; fit the small rotation between them, then map the projection difference
 - [ ] HTML certificate (Jinja2 template from `viz/report.py`) as a download
 - Done when: uncertainty matches mrcal on the same synthetic data within about 10%
@@ -112,6 +112,7 @@ Data flow: capture/upload → detect corners (OpenCV.js or Pyodide) → keep onl
 
 ## Next session: start here
 Phases 0 and 1 are mostly done (see the Phase 1 status lines). Next steps:
-1. **Phase 3, uncertainty:** projection uncertainty across the image from the intrinsics covariance (mrcal-style), shown as a map, plus "where to capture next" from it. This is what tells a user whether more frames would make the spline worthwhile.
-2. Splined model with more data: a capture guide aimed at the spline's needs (corners near every image edge, many tilted views), then re-run the comparison.
-3. Checkerboard targets: Pyodide `findChessboardCornersSB` on uploads, or a custom OpenCV.js build.
+1. **Phase 4, capture assistant:** use the uncertainty map live while capturing ("cover the top-left", auto-capture when a pose adds information). The static hint on the Calibrate step is the first piece.
+2. Rest of Phase 3: valid-intrinsics region export, calibration comparison (two sessions or A/B split, fit the rotation, map the projection difference), HTML report.
+3. Splined model with more data: re-run the comparison once the capture assistant has filled the corners.
+4. Checkerboard targets: Pyodide `findChessboardCornersSB` on uploads, or a custom OpenCV.js build.

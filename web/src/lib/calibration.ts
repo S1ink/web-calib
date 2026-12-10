@@ -30,6 +30,24 @@ export interface CalibrationOutput extends CalibrationResult {
   dist: number[];
   solvedAt: string;
   outlierSigma: number;
+  /** Projection uncertainty over the image (null if it could not be computed). */
+  uncertainty: UncertaintyGrid | null;
+}
+
+/**
+ * Worst-direction standard deviation of projection (px) at the centres of a
+ * cols x rows grid over the image, row-major; NaN where the lens model cannot
+ * be inverted. mrcal's mean-pcam method, for per-axis pixel noise sigmaPx.
+ */
+export interface UncertaintyGrid {
+  cols: number;
+  rows: number;
+  sigmaPx: number;
+  /** Typical board distance (median over views), in target units (mm). */
+  rangeMm: number;
+  infinity: number[];
+  range: number[];
+  timeMs: number;
 }
 
 let worker: Worker | null = null;
