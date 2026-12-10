@@ -108,7 +108,7 @@
             </button>
             <div class="meta">
               <span class="name" title={f.name}>{f.name}</span>
-              <span class:error-text={f.status !== "ok" && f.status !== "detecting"} class="small">{statusLabel[f.status]} {f.message ?? ""}</span>
+              <span class:error-text={f.status !== "ok" && f.status !== "detecting"} class:warn-text={f.status === "ok" && !f.included} class="small">{statusLabel[f.status]} {f.message ?? ""}</span>
             </div>
             <button class="remove" aria-label="Remove {f.name}" onclick={() => removeFrame(f.id)}>×</button>
           </div>

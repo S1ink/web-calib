@@ -42,6 +42,8 @@ export function closeCamera(): void {
 export async function openCamera(
   deviceId?: string,
   want: { width: number; height: number } | "max" = "max",
+  /** Lens position to set (manual focus), e.g. the one the calibration was captured at. */
+  focusDistance?: number,
 ): Promise<{ stream: MediaStream; info: CameraInfo }> {
   closeCamera();
   const gen = generation;
@@ -85,7 +87,9 @@ export async function openCamera(
   // Autofocus changes the intrinsics between frames. Lock it if the browser allows.
   if (caps.focusMode?.includes("manual")) {
     try {
-      await track.applyConstraints({ advanced: [{ focusMode: "manual" } as MediaTrackConstraintSet] });
+      const fd = (caps as { focusDistance?: { min: number; max: number } }).focusDistance;
+      const set = focusDistance !== undefined && fd ? { focusDistance: Math.min(fd.max, Math.max(fd.min, focusDistance)) } : {};
+      await track.applyConstraints({ advanced: [{ focusMode: "manual", ...set } as unknown as MediaTrackConstraintSet] });
       focus = "locked (manual)";
     } catch {
       focus = "could not lock";
@@ -113,9 +117,27 @@ export async function listCameras(): Promise<CameraChoice[]> {
 }
 
 /** A camera error in words a user can act on. */
+/**
+ * Wait for a camera step (opening, first frame), but give up after `ms`: a
+ * hung USB camera can leave getUserMedia or play() pending forever. On
+ * timeout the camera is closed, so a stream that arrives late is stopped.
+ */
+export function cameraTimeout<T>(p: Promise<T>, label: string, ms = 10000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const t = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      closeCamera();
+      reject(new DOMException(`${label || "The camera"} did not deliver any images within ${ms / 1000} s.`, "TimeoutError"));
+    }, ms);
+  });
+  return Promise.race([p, t]).finally(() => clearTimeout(timer));
+}
+
 export function cameraErrorText(e: unknown): string {
   const err = e as Error;
   switch (err?.name) {
+    case "TimeoutError":
+      return `${err.message} It may be hung: unplug it and plug it back in, or pick another camera.`;
     case "NotAllowedError":
       return "Camera permission was denied. Allow the camera for this site in the browser's address bar.";
     case "NotReadableError":
@@ -148,4 +170,62 @@ export function onVideoFrames(video: HTMLVideoElement, cb: () => void): () => vo
     requestAnimationFrame(tick);
   }
   return () => (stopped = true);
+}
+
+// ---- Focus and exposure ----
+// Chrome exposes these for UVC cameras on Linux (V4L2 focus_absolute and
+// exposure_time_absolute, in the camera's own units; exposure in 100 µs).
+
+export interface RangeControl {
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  /** Currently automatic (continuous autofocus / auto exposure). */
+  auto: boolean;
+  canAuto: boolean;
+  canManual: boolean;
+}
+
+export interface CameraControls {
+  focus: RangeControl | null;
+  exposure: RangeControl | null;
+}
+
+type Caps = MediaTrackCapabilities & {
+  focusMode?: string[];
+  focusDistance?: { min: number; max: number; step?: number };
+  exposureMode?: string[];
+  exposureTime?: { min: number; max: number; step?: number };
+};
+type Settings = MediaTrackSettings & { focusMode?: string; focusDistance?: number; exposureMode?: string; exposureTime?: number };
+
+/** The focus and exposure controls this camera offers in this browser, with their current values. */
+export function readControls(stream: MediaStream | null): CameraControls {
+  const track = stream?.getVideoTracks()[0];
+  if (!track?.getCapabilities) return { focus: null, exposure: null };
+  const c = track.getCapabilities() as Caps;
+  const s = track.getSettings() as Settings;
+  const range = (r: { min: number; max: number; step?: number } | undefined, modes: string[] | undefined, value: number | undefined, mode: string | undefined): RangeControl | null =>
+    r && modes?.includes("manual")
+      ? { min: r.min, max: r.max, step: r.step || 1, value: value ?? r.min, auto: mode === "continuous", canAuto: modes.includes("continuous"), canManual: true }
+      : null;
+  return {
+    focus: range(c.focusDistance, c.focusMode, s.focusDistance, s.focusMode),
+    exposure: range(c.exposureTime, c.exposureMode, s.exposureTime, s.exposureMode),
+  };
+}
+
+/** Set the lens position (manual focus) or turn continuous autofocus on. */
+export async function setFocus(stream: MediaStream, v: number | "auto"): Promise<void> {
+  const track = stream.getVideoTracks()[0];
+  const c = v === "auto" ? { focusMode: "continuous" } : { focusMode: "manual", focusDistance: v };
+  await track.applyConstraints({ advanced: [c as MediaTrackConstraintSet] });
+}
+
+/** Set a fixed exposure time (camera units, 100 µs) or turn auto exposure on. */
+export async function setExposure(stream: MediaStream, v: number | "auto"): Promise<void> {
+  const track = stream.getVideoTracks()[0];
+  const c = v === "auto" ? { exposureMode: "continuous" } : { exposureMode: "manual", exposureTime: v };
+  await track.applyConstraints({ advanced: [c as MediaTrackConstraintSet] });
 }

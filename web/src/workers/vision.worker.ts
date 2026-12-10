@@ -5,6 +5,7 @@
 // importScripts, so it is fetched and evaluated in global scope.
 import { DICTIONARIES, type BoardLayout, type CharucoTarget } from "../lib/target";
 import type { VisionRequest, VisionResponse } from "../lib/vision";
+import { REFINE_ABOVE, blurSigma, cornerSpacing, refineCorners, refineWindow } from "../lib/subpix";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type CV = any;
@@ -78,16 +79,29 @@ function detect(cv: CV, t: CharucoTarget, bitmap: ImageBitmap) {
   try {
     detector.detectBoard(gray, corners, cornerIds, markerCorners, markerIds);
     const n = cornerIds.rows;
-    return {
-      width,
-      height,
-      ids: Int32Array.from(n ? cornerIds.data32S.subarray(0, n) : []),
-      corners: Float64Array.from(n ? corners.data32F.subarray(0, 2 * n) : []),
-      markers: markerIds.rows,
-    };
+    const ids = Int32Array.from(n ? cornerIds.data32S.subarray(0, n) : []);
+    const pts = Float64Array.from(n ? corners.data32F.subarray(0, 2 * n) : []);
+    // How defocused the board is; on a soft board, refine the corners again with a window that fits the blur
+    // (ChArUco's own small window leaves blurred corners pixels off; on sharp ones it is better than a wide one).
+    const g = gray.data as Uint8Array;
+    const blur = n >= 4 ? blurSigma(g, width, height, pts) : NaN;
+    if (n && blur > REFINE_ABOVE) refineCorners(g, width, height, pts, refineWindow(cornerSpacing(ids, pts, t.squaresX - 1), blur));
+    return { width, height, ids, corners: pts, markers: markerIds.rows, blur };
   } finally {
     [gray, corners, cornerIds, markerCorners, markerIds].forEach((m) => m.delete());
   }
+}
+
+/** Blur sigma (px of this bitmap) of the board whose corners (in bitmap pixels) are given. */
+function blurOf(bitmap: ImageBitmap, corners: number[]): number {
+  const { width, height } = bitmap;
+  const ctx = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true })!;
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const rgba = ctx.getImageData(0, 0, width, height).data;
+  const g = new Uint8Array(width * height);
+  for (let i = 0; i < g.length; i++) g[i] = (rgba[4 * i] * 77 + rgba[4 * i + 1] * 150 + rgba[4 * i + 2] * 29) >> 8;
+  return blurSigma(g, width, height, corners);
 }
 
 /**
@@ -137,6 +151,8 @@ self.onmessage = async (e: MessageEvent<VisionRequest>) => {
     if (msg.type === "detect") {
       const d = detect(cv, msg.target, msg.bitmap);
       reply({ type: "detected", id: msg.id, ...d }, [d.ids.buffer, d.corners.buffer]);
+    } else if (msg.type === "blur") {
+      reply({ type: "blur", id: msg.id, blur: blurOf(msg.bitmap, msg.corners) });
     } else if (msg.type === "layout") {
       reply({ type: "layout", id: msg.id, layout: boardLayout(cv, msg.target) });
     } else if (msg.type === "init") {

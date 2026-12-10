@@ -19,6 +19,8 @@ export interface Frame {
   message?: string;
   ids: Int32Array;
   corners: Float64Array;
+  /** Defocus of the board (Gaussian sigma, px); blurred frames are left out of the solve. */
+  blur?: number;
   /** Included in the solve (the user can exclude frames). */
   included: boolean;
   /** Board layout (squares + dictionary) the detection used; see layoutKey(). */
@@ -34,7 +36,16 @@ export const session = $state({
   /** Reject corners with residuals above k sigma (0 = off). */
   outlierSigma: 5,
   /** The webcam the captured frames came from (the live view defaults to it). */
-  camera: null as { deviceId: string; label: string; width: number; height: number } | null,
+  camera: null as {
+    deviceId: string;
+    label: string;
+    width: number;
+    height: number;
+    /** Lens position (manual focus) the frames were captured at: the calibration only holds at this focus. */
+    focusDistance?: number;
+    /** Fixed exposure time (100 µs units), if one was set. */
+    exposureTime?: number;
+  } | null,
   /** Spline density (control points across) for the splined model. */
   splineNx: 12,
   frames: [] as Frame[],

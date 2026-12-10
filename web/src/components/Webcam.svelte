@@ -5,8 +5,9 @@
   // most) and draws it as a ghost outline over the video; the live board's
   // outline shows how close it is. Views are captured automatically when they
   // match the target or would help nearly as much, while the board is
-  // reasonably still. A large view fills the window, with the captured
-  // corners overlaid.
+  // reasonably still and in focus. A large view fills the window, with the
+  // captured corners overlaid. Focus and exposure can be set here, with a
+  // focus sweep that finds the sharpest lens position for the board.
   import { onDestroy } from "svelte";
   import { includedFrames, session, solveKey, usableFrames, MIN_CORNERS } from "../lib/session.svelte";
   import { addImages, solve, solverInput, MIN_FRAMES } from "../lib/frames.svelte";
@@ -15,7 +16,8 @@
   import { ninth, regionName } from "../lib/captureGuide";
   import type { CalibrationOutput } from "../lib/calibration";
   import { vision } from "../lib/vision";
-  import { cameraErrorText, closeCamera, listCameras, openCamera, type CameraChoice, type CameraInfo } from "../lib/camera";
+  import { cameraErrorText, cameraTimeout, closeCamera, listCameras, openCamera, readControls, setExposure, setFocus, type CameraChoice, type CameraControls, type CameraInfo } from "../lib/camera";
+  import { BLUR_REFUSE, BLUR_SHARP } from "../lib/subpix";
 
   let video = $state<HTMLVideoElement>();
   let overlay = $state<HTMLCanvasElement>();
@@ -27,7 +29,9 @@
   let liveCorners = $state(0);
   let capturing = $state(false);
   let devices = $state<CameraChoice[]>([]);
-  let deviceId = $state<string>("");
+  // The last camera that worked (the browser's default is just the first one listed, which may be the wrong or a hung one).
+  const LAST_CAMERA = "calibrate.camera";
+  let deviceId = $state<string>(localStorage.getItem(LAST_CAMERA) ?? "");
   let videoSize = $state<[number, number] | null>(null);
   let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -52,6 +56,23 @@
   /** Corners of the last capture, to avoid capturing the same pose twice. */
   let lastPts: Map<number, [number, number]> | null = null;
   let flash = $state(false);
+
+  // ---- camera settings ----
+  let controls = $state<CameraControls>({ focus: null, exposure: null });
+  /** Board blur (Gaussian sigma, full-resolution px) in the latest detection. */
+  let blurNow = $state(NaN);
+  let sweeping = $state(false);
+  let sweepMsg = $state("");
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const focusWord = (b: number) => (!Number.isFinite(b) ? "" : b <= BLUR_SHARP ? "sharp" : b <= BLUR_REFUSE ? "soft" : "out of focus");
+  // Frames captured at one lens position calibrate that position only: warn if it has changed since.
+  let focusChanged = $derived(
+    !!controls.focus &&
+      session.camera?.deviceId === deviceId &&
+      session.camera.focusDistance !== undefined &&
+      usableFrames().length > 0 &&
+      (controls.focus.auto || controls.focus.value !== session.camera.focusDistance),
+  );
 
   // What the guidance is computed from: the latest calibration if it is for this camera's size and current,
   // otherwise (fewer than MIN_FRAMES views, or another camera) a rough default lens and the views so far.
@@ -115,13 +136,20 @@
     starting = true;
     error = null;
     try {
-      const cam = await openCamera(deviceId || undefined);
+      if (deviceId && !(await listCameras()).some((d) => d.deviceId === deviceId)) deviceId = "";
+      // Same camera as the frames so far: back to the lens position they were captured at.
+      const same = !!deviceId && session.camera?.deviceId === deviceId;
+      const label = devices.find((d) => d.deviceId === deviceId)?.label ?? "";
+      const cam = await cameraTimeout(openCamera(deviceId || undefined, "max", same ? session.camera!.focusDistance : undefined), label);
       stream = cam.stream;
+      if (same && session.camera!.exposureTime !== undefined) await setExposure(stream, session.camera!.exposureTime).catch(() => {});
+      controls = readControls(stream);
       settings = cam.info;
       deviceId = cam.info.deviceId;
       video!.srcObject = stream;
-      await video!.play();
+      await cameraTimeout(video!.play(), cam.info.label);
       videoSize = [video!.videoWidth, video!.videoHeight];
+      localStorage.setItem(LAST_CAMERA, deviceId);
       running = true;
       loop();
     } catch (e) {
@@ -150,18 +178,48 @@
    * Detect a few times a second on a reduced frame: score the view, compare it
    * with the target pose, auto-capture, and draw.
    */
+  /** Detect the board on a reduced frame, and measure its focus on a full-resolution crop. */
+  async function measure() {
+    const v = video!;
+    const vw = v.videoWidth, vh = v.videoHeight;
+    const s = Math.min(1, LIVE_WIDTH / vw);
+    const bmp = await createImageBitmap(v, { resizeWidth: Math.round(vw * s), resizeHeight: Math.round(vh * s), resizeQuality: "medium" });
+    const board = $state.snapshot(session.target);
+    const det = await vision.detect(board, bmp);
+    const sx = vw / det.width, sy = vh / det.height;
+    const ids = Array.from(det.ids);
+    const corners = Array.from(det.corners, (c, k) => c * (k % 2 ? sy : sx));
+    let blur = NaN;
+    if (ids.length >= MIN_CORNERS) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let k = 0; k < corners.length; k += 2) {
+        x0 = Math.min(x0, corners[k]);
+        x1 = Math.max(x1, corners[k]);
+        y0 = Math.min(y0, corners[k + 1]);
+        y1 = Math.max(y1, corners[k + 1]);
+      }
+      const m = 0.02 * vw;
+      const ax = Math.max(0, Math.floor(x0 - m)), ay = Math.max(0, Math.floor(y0 - m));
+      const w = Math.min(vw, Math.ceil(x1 + m)) - ax, h = Math.min(vh, Math.ceil(y1 + m)) - ay;
+      if (w > 16 && h > 16) {
+        const k = Math.min(1, 1400 / Math.max(w, h));
+        const crop = await createImageBitmap(v, ax, ay, w, h, { resizeWidth: Math.round(w * k), resizeHeight: Math.round(h * k), resizeQuality: "high" });
+        blur = (await vision.blur(crop, corners.map((c, i) => (c - (i % 2 ? ay : ax)) * k))) / k;
+      }
+    }
+    return { vw, vh, board, ids, corners, blur };
+  }
+
   async function loop() {
     if (!running || !video) return;
+    if (sweeping) {
+      timer = setTimeout(loop, 200);
+      return;
+    }
     try {
-      const vw = video.videoWidth, vh = video.videoHeight;
-      const s = Math.min(1, LIVE_WIDTH / vw);
-      const bmp = await createImageBitmap(video, { resizeWidth: Math.round(vw * s), resizeHeight: Math.round(vh * s), resizeQuality: "medium" });
-      const board = $state.snapshot(session.target);
-      const det = await vision.detect(board, bmp);
-      const sx = vw / det.width, sy = vh / det.height;
-      const ids = Array.from(det.ids);
-      const corners = Array.from(det.corners, (c, k) => c * (k % 2 ? sy : sx));
+      const { vw, vh, board, ids, corners, blur } = await measure();
       liveCorners = ids.length;
+      blurNow = blur;
       // Held still enough? Median corner speed since the last detection.
       const now = performance.now();
       const pts = new Map<number, [number, number]>();
@@ -172,6 +230,7 @@
       const speed = moves.length && prev ? moves[Math.floor(moves.length / 2)] / ((now - prev.t) / 1000) : Infinity;
       const steady = moves.length >= MIN_CORNERS && speed < STILL * vw;
       prev = { t: now, pts };
+      const sharp = !(blur > BLUR_REFUSE);
 
       let ev: Evaluation | null = null;
       if (ids.length >= MIN_CORNERS && guideReady) {
@@ -184,9 +243,10 @@
       const onTarget = dist < MATCH;
       const bestGain = plan?.targets[0]?.gain ?? 0;
       // Useful: on the target, or (anywhere) nearly as useful as the best planned pose.
-      const useful = onTarget || (!!ev?.ev && ev.ev.gain >= Math.max(0.01, 0.5 * bestGain));
+      const useful = sharp && (onTarget || (!!ev?.ev && ev.ev.gain >= Math.max(0.01, 0.5 * bestGain)));
       let reason: string;
       if (ids.length < MIN_CORNERS) reason = "No board in view.";
+      else if (!sharp) reason = `Out of focus (blur ${blur.toFixed(1)} px): use “Focus on board”, or hold the board where it is sharp.`;
       else if (!guideReady) reason = "Planning…";
       else if (!ev?.ev) reason = "Only part of the board: show at least 3 rows and 3 columns of corners.";
       else if (useful && !steady) reason = onTarget ? "On target: hold it there…" : "Useful view: hold it there…";
@@ -298,6 +358,79 @@
     }
   }
 
+  // Camera settings: one change at a time, the latest value wins.
+  let applying = false;
+  let pendingSet: (() => Promise<void>) | null = null;
+  async function apply(fn: () => Promise<void>) {
+    pendingSet = fn;
+    if (applying) return;
+    applying = true;
+    while (pendingSet) {
+      const f = pendingSet;
+      pendingSet = null;
+      await f().catch((e) => (sweepMsg = `The camera refused the setting: ${(e as Error).message}`));
+    }
+    applying = false;
+    controls = readControls(stream);
+  }
+  function changeFocus(v: number | "auto") {
+    if (!stream) return;
+    if (controls.focus) controls.focus = { ...controls.focus, auto: v === "auto", value: v === "auto" ? controls.focus.value : v };
+    apply(() => setFocus(stream!, v));
+  }
+  // Exposure slider on a log scale (0..1000)
+  const expPos = (c: { min: number; max: number }, v: number) => Math.round((1000 * Math.log(v / Math.max(1, c.min))) / Math.log(c.max / Math.max(1, c.min)));
+  const expVal = (c: { min: number; max: number }, p: number) => Math.round(Math.max(1, c.min) * (c.max / Math.max(1, c.min)) ** (p / 1000));
+  function changeExposure(v: number | "auto") {
+    if (!stream) return;
+    if (controls.exposure) controls.exposure = { ...controls.exposure, auto: v === "auto", value: v === "auto" ? controls.exposure.value : v };
+    apply(() => setExposure(stream!, v));
+  }
+
+  /**
+   * Sweep the lens and keep the position where the board is sharpest: coarse
+   * over the whole range, then fine around the best. The board must stay
+   * where the views will be taken (focus is only right at one distance).
+   */
+  async function focusOnBoard() {
+    const f = controls.focus;
+    if (!stream || !f || sweeping) return;
+    sweeping = true;
+    const start = f.value;
+    const tried = new Map<number, number>();
+    const at = async (v: number) => {
+      v = Math.min(f.max, Math.max(f.min, Math.round(v / f.step) * f.step));
+      if (tried.has(v)) return;
+      await setFocus(stream!, v);
+      await sleep(350); // let the lens settle and a new frame arrive
+      const m = await measure();
+      const b = m.ids.length >= MIN_CORNERS && Number.isFinite(m.blur) ? m.blur : Infinity;
+      tried.set(v, b);
+      blurNow = m.blur;
+      sweepMsg = `Focusing… lens ${v}: ${Number.isFinite(b) ? `blur ${b.toFixed(1)} px` : "no board"}`;
+    };
+    const best = () => [...tried].reduce((a, b) => (b[1] < a[1] ? b : a), [start, Infinity] as [number, number]);
+    try {
+      const n = 12, step = (f.max - f.min) / n;
+      for (let i = 0; i <= n && running; i++) await at(f.min + i * step);
+      const [b0] = best();
+      for (let d = -step; d <= step && running; d += step / 4) await at(b0 + d);
+      const [b, blur] = best();
+      if (!Number.isFinite(blur)) {
+        await setFocus(stream!, start);
+        sweepMsg = "No board seen at any lens position: hold the board where you will capture it, then try again.";
+      } else {
+        await setFocus(stream!, b);
+        sweepMsg = `Focus set to ${b}: blur ${blur.toFixed(1)} px (${focusWord(blur)}).${blur > BLUR_SHARP ? " Still soft: try a little farther away, more light, or a larger target." : ""}`;
+      }
+    } catch (e) {
+      sweepMsg = `Focus sweep failed: ${(e as Error).message}`;
+    } finally {
+      controls = readControls(stream);
+      sweeping = false;
+    }
+  }
+
   async function capture() {
     if (!video || capturing) return;
     capturing = true;
@@ -305,7 +438,17 @@
       const canvas = new OffscreenCanvas(video.videoWidth, video.videoHeight);
       canvas.getContext("2d")!.drawImage(video, 0, 0);
       const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.95 });
-      if (settings) session.camera = { deviceId: settings.deviceId, label: settings.label, width: video.videoWidth, height: video.videoHeight };
+      if (settings) {
+        const c = readControls(stream);
+        session.camera = {
+          deviceId: settings.deviceId,
+          label: settings.label,
+          width: video.videoWidth,
+          height: video.videoHeight,
+          focusDistance: c.focus && !c.focus.auto ? c.focus.value : undefined,
+          exposureTime: c.exposure && !c.exposure.auto ? c.exposure.value : undefined,
+        };
+      }
       const n = session.frames.filter((f) => f.source === "webcam").length + 1;
       await addImages([{ blob, name: `webcam_${String(n).padStart(2, "0")}.jpg`, source: "webcam" }]);
     } finally {
@@ -346,6 +489,7 @@
           <strong>{live.eval.ev.gain >= 0.005 ? `−${(live.eval.ev.gain * 100).toFixed(live.eval.ev.gain < 0.1 ? 1 : 0)}% uncertainty` : "no gain"}</strong>
           {#if Number.isFinite(live.dist)} · {Math.max(0, Math.round(100 * (1 - live.dist / (3 * MATCH))))}% on target{/if}
         {/if}
+        {#if Number.isFinite(blurNow)}<span class="focus {focusWord(blurNow).replace(/ /g, '-')}">Focus: {focusWord(blurNow)} (blur {blurNow.toFixed(1)} px)</span>{/if}
         <span>{live.reason}</span>
       </div>
     {/if}
@@ -373,6 +517,39 @@
       </select>
     {/if}
   </div>
+  {#if running && (controls.focus || controls.exposure)}
+    <div class="camsettings small">
+      {#if controls.focus}
+        <div class="ctl">
+          <span class="lbl">Focus</span>
+          {#if controls.focus.canAuto}
+            <label class="check"><input type="checkbox" checked={controls.focus.auto} disabled={sweeping} onchange={(e) => changeFocus(e.currentTarget.checked ? "auto" : controls.focus!.value)} /> Auto</label>
+          {/if}
+          <input type="range" min={controls.focus.min} max={controls.focus.max} step={controls.focus.step} value={controls.focus.value} disabled={controls.focus.auto || sweeping} oninput={(e) => changeFocus(+e.currentTarget.value)} aria-label="Lens position" />
+          <span class="val">{controls.focus.auto ? "auto" : controls.focus.value}</span>
+          <button onclick={focusOnBoard} disabled={sweeping} title="Hold the board where you will capture it: sweeps the lens and keeps the sharpest position">{sweeping ? "Focusing…" : "Focus on board"}</button>
+        </div>
+      {/if}
+      {#if controls.exposure}
+        {@const ex = controls.exposure}
+        <div class="ctl">
+          <span class="lbl">Exposure</span>
+          {#if ex.canAuto}
+            <label class="check"><input type="checkbox" checked={ex.auto} onchange={(e) => changeExposure(e.currentTarget.checked ? "auto" : ex.value)} /> Auto</label>
+          {/if}
+          <input type="range" min="0" max="1000" value={expPos(ex, ex.value)} disabled={ex.auto} oninput={(e) => changeExposure(expVal(ex, +e.currentTarget.value))} aria-label="Exposure time" />
+          <span class="val">{ex.auto ? "auto" : `${(ex.value / 10).toFixed(ex.value < 100 ? 1 : 0)} ms`}</span>
+        </div>
+      {/if}
+      {#if sweepMsg}<p class="sweep">{sweepMsg}</p>{/if}
+      {#if focusChanged}
+        <p class="warn-text">
+          The lens is not where the captured frames were taken (focus {session.camera?.focusDistance}). Focus changes the
+          calibration: set it back, or clear the frames and start again at the new focus.
+        </p>
+      {/if}
+    </div>
+  {/if}
   {#if settings && !large}
     <p class="muted small">
       {settings.label}: {settings.width} × {settings.height} (its largest mode), focus {settings.focus}.
@@ -457,6 +634,44 @@
     align-items: center;
     flex-wrap: wrap;
     margin-top: 0.6rem;
+  }
+  .camsettings {
+    margin-top: 0.5rem;
+    display: grid;
+    gap: 0.35rem;
+  }
+  .ctl {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .ctl .lbl {
+    width: 4.5rem;
+    font-weight: 600;
+  }
+  .ctl input[type="range"] {
+    flex: 1;
+    min-width: 8rem;
+  }
+  .ctl .val {
+    width: 4rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .camsettings p {
+    margin: 0;
+  }
+  .hud .focus.sharp {
+    color: #86efac;
+  }
+  .hud .focus.soft {
+    color: #fde68a;
+  }
+  .hud .focus.out-of-focus {
+    color: #fca5a5;
+  }
+  .webcam.large .camsettings {
+    color: #e5e7eb;
   }
   .count {
     color: var(--muted);

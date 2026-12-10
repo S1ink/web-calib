@@ -7,11 +7,23 @@ export const OPENCV_URL = new URL(`${import.meta.env.BASE_URL}vendor/opencv-4.12
 export type VisionRequest =
   | { type: "init"; id: number; opencvUrl: string }
   | { type: "detect"; id: number; opencvUrl: string; target: CharucoTarget; bitmap: ImageBitmap }
-  | { type: "layout"; id: number; opencvUrl: string; target: CharucoTarget };
+  | { type: "layout"; id: number; opencvUrl: string; target: CharucoTarget }
+  | { type: "blur"; id: number; opencvUrl: string; bitmap: ImageBitmap; corners: number[] };
 
 export type VisionResponse =
   | { type: "ready"; id: number; version: string }
-  | { type: "detected"; id: number; width: number; height: number; ids: Int32Array; corners: Float64Array; markers: number }
+  | {
+      type: "detected";
+      id: number;
+      width: number;
+      height: number;
+      ids: Int32Array;
+      corners: Float64Array;
+      markers: number;
+      /** Defocus of the board as a Gaussian sigma, px of this image (NaN without a board). */
+      blur: number;
+    }
+  | { type: "blur"; id: number; blur: number }
   | { type: "layout"; id: number; layout: BoardLayout }
   | { type: "error"; id: number; text: string };
 
@@ -60,6 +72,11 @@ class VisionClient {
   /** Detect ChArUco corners. Takes ownership of the bitmap. */
   detect(target: CharucoTarget, bitmap: ImageBitmap): Promise<Detection> {
     return this.call<Detection>({ type: "detect", target, bitmap }, [bitmap]);
+  }
+
+  /** Blur sigma (px of the bitmap) of the board with these corners (bitmap pixels). Takes ownership of the bitmap. */
+  async blur(bitmap: ImageBitmap, corners: number[]): Promise<number> {
+    return (await this.call<Extract<VisionResponse, { type: "blur" }>>({ type: "blur", bitmap, corners }, [bitmap])).blur;
   }
 
   async layout(target: CharucoTarget): Promise<BoardLayout> {

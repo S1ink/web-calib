@@ -178,3 +178,56 @@ describe("capture guide helpers", async () => {
     expect(uncertainRegions(r, 1).map((x) => regionName(x.k))).toEqual(["centre", "top-left", "bottom-right"]);
   });
 });
+
+describe("corner refinement and focus measurement", async () => {
+  const { refineCorners, blurSigma, cornerSpacing, refineWindow } = await import("./subpix");
+  /** Checkerboard of `sq` px squares, corner grid offset by (ox, oy), blurred with a Gaussian of sigma (px), 8-bit. */
+  function board(w: number, h: number, sq: number, ox: number, oy: number, sigma: number): Uint8Array {
+    // Supersampled edges, then separable Gaussian blur
+    const img = new Float64Array(w * h);
+    const ss = 4;
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        let s = 0;
+        for (let j = 0; j < ss; j++)
+          for (let i = 0; i < ss; i++) {
+            const u = x - 0.5 + (i + 0.5) / ss - ox, v = y - 0.5 + (j + 0.5) / ss - oy;
+            s += (Math.floor(u / sq) + Math.floor(v / sq)) % 2 === 0 ? 1 : 0;
+          }
+        img[y * w + x] = 30 + 190 * (s / (ss * ss));
+      }
+    if (sigma > 0) {
+      const r = Math.ceil(3 * sigma), k = Array.from({ length: 2 * r + 1 }, (_, i) => Math.exp(-((i - r) ** 2) / (2 * sigma * sigma)));
+      const ks = k.reduce((a, b) => a + b);
+      const tmp = new Float64Array(w * h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0; for (let i = -r; i <= r; i++) s += k[i + r] * img[y * w + Math.min(w - 1, Math.max(0, x + i))]; tmp[y * w + x] = s / ks; }
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0; for (let i = -r; i <= r; i++) s += k[i + r] * tmp[Math.min(h - 1, Math.max(0, y + i)) * w + x]; img[y * w + x] = s / ks; }
+    }
+    return Uint8Array.from(img, (v) => Math.round(v));
+  }
+  it("finds corners to a tenth of a pixel from a few px away, sharp or blurred", () => {
+    for (const sigma of [0.7, 2, 4]) {
+      const ox = 100.3, oy = 80.65, sq = 60;
+      const g = board(400, 300, sq, ox, oy, sigma);
+      const truth = [ox, oy, ox + sq, oy + sq, ox + 2 * sq, oy + sq]; // pixel centres at integers
+      const c = truth.map((v, i) => v + (i % 2 ? -2.4 : 3.1)); // a few px off, as ChArUco's interpolation can be
+      refineCorners(g, 400, 300, c, refineWindow(sq, blurSigma(g, 400, 300, [60, 40, 340, 40, 60, 260, 340, 260])));
+      const err = Math.max(...c.map((v, i) => Math.abs(v - truth[i])));
+      // Bilinear sampling leaves a bias of up to ~0.1 px that depends on the sub-pixel offset (as cv::cornerSubPix)
+      expect(err, `sigma ${sigma}`).toBeLessThan(0.12);
+    }
+  });
+  it("measures blur", () => {
+    const corners = [100, 80, 340, 80, 100, 260, 340, 260];
+    for (const sigma of [1, 2, 3, 4.5]) {
+      const est = blurSigma(board(420, 320, 60, 40.3, 20.7, sigma), 420, 320, corners);
+      expect(est / sigma, `sigma ${sigma} -> ${est.toFixed(2)}`).toBeGreaterThan(0.8);
+      expect(est / sigma).toBeLessThan(1.3); // pixelation adds a little at sigma 1
+    }
+  });
+  it("measures corner spacing from neighbouring ids", () => {
+    // 3 corners per row: ids 0 1 2 / 3 4 5, 50 px apart
+    const ids = [0, 1, 2, 3, 4, 5], c = [0, 0, 50, 0, 100, 0, 0, 50, 50, 50, 100, 50];
+    expect(cornerSpacing(ids, c, 3)).toBeCloseTo(50);
+  });
+});

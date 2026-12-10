@@ -1,5 +1,6 @@
 // Adding frames (upload, webcam, sample set), detecting corners, and solving.
 import { runCalibration, type CalibrationInput } from "./calibration";
+import { BLUR_REFUSE } from "./subpix";
 import { MIN_CORNERS, compareKey, includedFrames, session, solveKey, type Frame } from "./session.svelte";
 import { runComparison } from "./compare";
 import { cornerPosition, type CharucoTarget } from "./target";
@@ -65,9 +66,15 @@ export async function addImages(items: { blob: Blob; name: string; source: Frame
       const d = await vision.detect($state.snapshot(session.target), bitmap);
       frame.ids = d.ids;
       frame.corners = d.corners;
+      frame.blur = d.blur;
       if (cornersUsable(session.target, d.ids)) {
         frame.status = "ok";
         frame.message = `${d.ids.length} corners`;
+        // Blurred boards give corners several pixels off: leave them out (the user can include them again).
+        if (d.blur > BLUR_REFUSE) {
+          frame.included = false;
+          frame.message += ` · out of focus (blur ${d.blur.toFixed(1)} px), left out`;
+        }
       } else {
         frame.status = "too-few";
         frame.message = d.ids.length ? `Only ${d.ids.length} usable corners` : "No board found";
@@ -204,6 +211,7 @@ export async function sessionZip(): Promise<Uint8Array> {
       height: f.height,
       status: f.status,
       included: f.included,
+      blur: f.blur ?? null,
       ids: Array.from(f.ids),
       corners: Array.from(f.corners),
     });

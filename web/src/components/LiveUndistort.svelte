@@ -3,7 +3,7 @@
   import { onDestroy } from "svelte";
   import { lensModelFromName } from "../calib/models";
   import type { CalibrationOutput } from "../lib/calibration";
-  import { cameraErrorText, closeCamera, listCameras, onVideoFrames, openCamera, type CameraChoice, type CameraInfo } from "../lib/camera";
+  import { cameraErrorText, cameraTimeout, closeCamera, listCameras, onVideoFrames, openCamera, type CameraChoice, type CameraInfo } from "../lib/camera";
   import { session } from "../lib/session.svelte";
   import { GlUndistorter } from "../lib/glUndistort";
   import { buildUndistortMap } from "../lib/undistort";
@@ -39,12 +39,15 @@
     error = null;
     try {
       if (deviceId && !(await listCameras()).some((d) => d.deviceId === deviceId)) deviceId = "";
-      const cam = await openCamera(deviceId || undefined, { width: calib[0], height: calib[1] });
+      // The calibration holds at the lens position the frames were captured at: go back to it.
+      const same = !!session.camera && (!deviceId || deviceId === session.camera.deviceId);
+      const label = devices.find((d) => d.deviceId === deviceId)?.label ?? "";
+      const cam = await cameraTimeout(openCamera(deviceId || undefined, { width: calib[0], height: calib[1] }, same ? session.camera!.focusDistance : undefined), label);
       stream = cam.stream;
       info = cam.info;
       deviceId = cam.info.deviceId;
       video!.srcObject = stream;
-      await video!.play();
+      await cameraTimeout(video!.play(), cam.info.label);
       const w = video!.videoWidth, h = video!.videoHeight;
       if (Math.abs(w / h - calib[0] / calib[1]) > 0.01) {
         const which = session.camera ? ` The frames were captured with ${session.camera.label}.` : "";
