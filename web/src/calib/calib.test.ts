@@ -177,3 +177,75 @@ describe("outlier rejection", () => {
     expect(errOn.max).toBeLessThan(errOff.max / 5);
   });
 });
+
+describe("model comparison by cross-validation", async () => {
+  const { crossValidate } = await import("./crossval");
+
+  /** Synthetic captures of a 9x6-corner, 25 mm board through `truth`, with Gaussian pixel noise. */
+  function synthViews(truth: OpenCVModel, params: number[], size: [number, number], n: number, noise: number, seed: number): View[] {
+    let s = seed;
+    const rand = () => (s = (s * 16807) % 2147483647) / 2147483647;
+    const gauss = () => Math.sqrt(-2 * Math.log(rand() + 1e-12)) * Math.cos(2 * Math.PI * rand());
+    const p = Float64Array.from(params);
+    const [fx, fy, cx, cy] = params;
+    const views: View[] = [];
+    const out = new Float64Array(2);
+    while (views.length < n) {
+      const R = rodrigues([(rand() - 0.5) * 1.0, (rand() - 0.5) * 1.0, (rand() - 0.5) * 0.6]);
+      const z = 250 + 350 * rand();
+      const u = size[0] * (0.1 + 0.8 * rand()), v = size[1] * (0.1 + 0.8 * rand());
+      const T = [((u - cx) / fx) * z, ((v - cy) / fy) * z, z];
+      const obj: number[] = [], img: number[] = [];
+      for (let r = 0; r < 6; r++)
+        for (let c = 0; c < 9; c++) {
+          const P = [(c - 4) * 25, (r - 2.5) * 25, 0];
+          const X = R[0] * P[0] + R[1] * P[1] + T[0], Y = R[3] * P[0] + R[4] * P[1] + T[1], Z = R[6] * P[0] + R[7] * P[1] + T[2];
+          if (Z <= 0) continue;
+          truth.project(p, X, Y, Z, out);
+          if (out[0] < 0 || out[1] < 0 || out[0] > size[0] || out[1] > size[1]) continue;
+          obj.push(c * 25, r * 25, 0);
+          img.push(out[0] + noise * gauss(), out[1] + noise * gauss());
+        }
+      if (img.length >= 2 * 20) views.push({ obj: Float64Array.from(obj), img: Float64Array.from(img) });
+    }
+    return views;
+  }
+  const models = [new OpenCVModel(4), new OpenCVModel(5), new OpenCVModel(8)];
+
+  it("prefers OPENCV5 for an OPENCV5 lens (OPENCV8 does not beat it on held-out frames)", () => {
+    const size: [number, number] = [1280, 960];
+    const views = synthViews(new OpenCVModel(5), [905, 903, 645, 478, -0.28, 0.095, 0.0008, -0.0005, -0.02], size, 24, 0.2, 7);
+    const r = crossValidate(views, models, { imageSize: size, outlierSigma: 5 });
+    console.log("opencv5 lens:", r.scores.map((s) => `${s.model} fit ${s.fitRms.toFixed(4)} cv ${s.cvRms.toFixed(4)}${s.equivalent ? " =" : ""}`).join(", "), `-> ${r.recommended} (${r.timeMs.toFixed(0)} ms)`);
+    expect(r.recommended).toBe("opencv5");
+    const [s4, s5, s8] = r.scores;
+    expect(s8.fitRms).toBeLessThanOrEqual(s5.fitRms); // more parameters always fit better...
+    expect(s4.equivalent).toBe(false);
+    expect(s5.cvRms).toBeLessThan(0.3); // sqrt(2) * 0.2 px noise = 0.283
+  });
+
+  it("prefers OPENCV8 for a wide rational lens", () => {
+    const size: [number, number] = [1920, 1080];
+    const params = [787, 786.3, 991.6, 584.4, 0.633, 0.0584, 2e-5, 8e-5, 4e-4, 0.983, 0.191, 0.0053];
+    const views = synthViews(new OpenCVModel(8), params, size, 24, 0.2, 11);
+    const r = crossValidate(views, models, { imageSize: size, outlierSigma: 5 });
+    console.log("opencv8 lens:", r.scores.map((s) => `${s.model} fit ${s.fitRms.toFixed(4)} cv ${s.cvRms.toFixed(4)}${s.equivalent ? " =" : ""}`).join(", "), `-> ${r.recommended} (${r.timeMs.toFixed(0)} ms)`);
+    expect(r.recommended).toBe("opencv8");
+    expect(r.scores[1].equivalent).toBe(false);
+    expect(r.scores[2].cvRms).toBeLessThan(0.3);
+  });
+});
+
+describe("model comparison guard", async () => {
+  const { crossValidate } = await import("./crossval");
+  it("never calls a far worse model equivalent, even with noisy per-frame errors", () => {
+    const fixture = loadFixture("wide");
+    const r = crossValidate(fixtureViews(fixture), [new OpenCVModel(4), new OpenCVModel(5), new OpenCVModel(8)], {
+      imageSize: fixture.image_size,
+      outlierSigma: 5,
+    });
+    const best = r.scores.find((s) => s.model === r.best)!;
+    for (const s of r.scores) if (s.equivalent) expect(s.cvRms).toBeLessThanOrEqual(best.cvRms * 1.1);
+    console.log("wide fixture:", r.scores.map((s) => `${s.model} fit ${s.fitRms.toFixed(4)} cv ${s.cvRms.toFixed(4)}${s.equivalent ? " =" : ""}`).join(", "), `-> ${r.recommended}`);
+  });
+});

@@ -1,6 +1,7 @@
 // App state: the target, captured frames (points only, plus a thumbnail and the
 // source blob for previews), and the latest calibration.
 import { DEFAULT_TARGET, type CharucoTarget } from "./target";
+import type { ModelComparison } from "./compare";
 import type { CalibrationOutput, ModelName } from "./calibration";
 
 export type FrameStatus = "detecting" | "ok" | "too-few" | "error";
@@ -40,6 +41,12 @@ export const session = $state({
   sampleTruth: null as { K: number[][]; dist: number[] } | null,
   solving: false,
   solveError: null as string | null,
+  /** Cross-validated model comparison, for the inputs in compareKey(). */
+  comparison: null as (ModelComparison & { key: string }) | null,
+  comparing: false,
+  /** Fraction done while comparing. */
+  compareProgress: 0,
+  compareError: null as string | null,
   step: "target" as "target" | "capture" | "calibrate" | "export",
   /** Print the target, or show it on a display (iPad, monitor). */
   medium: "print" as "print" | "screen",
@@ -58,9 +65,11 @@ export const imageSize = (): [number, number] | null => {
 };
 
 /** Everything the solve depends on; a change means the result is out of date. */
-export const solveKey = () =>
+export const solveKey = () => [session.model, compareKey()].join("|");
+
+/** Everything a model comparison depends on (the solve inputs except the model). */
+export const compareKey = () =>
   [
-    session.model,
     session.outlierSigma,
     session.target.squaresX,
     session.target.squaresY,

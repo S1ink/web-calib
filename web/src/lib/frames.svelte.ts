@@ -1,6 +1,7 @@
 // Adding frames (upload, webcam, sample set), detecting corners, and solving.
 import { runCalibration, type CalibrationInput } from "./calibration";
-import { MIN_CORNERS, includedFrames, session, solveKey, type Frame } from "./session.svelte";
+import { MIN_CORNERS, compareKey, includedFrames, session, solveKey, type Frame } from "./session.svelte";
+import { runComparison } from "./compare";
 import { cornerPosition, type CharucoTarget } from "./target";
 import { vision } from "./vision";
 
@@ -109,15 +110,10 @@ export async function loadSampleImages() {
 export const MIN_FRAMES = 5;
 
 /** Solve with the included frames. Returns false if there are not enough frames. */
-export async function solve(): Promise<boolean> {
-  const frames = includedFrames();
-  if (frames.length < MIN_FRAMES) {
-    session.solveError = `Need at least ${MIN_FRAMES} frames with a detected board; have ${frames.length}.`;
-    return false;
-  }
+/** Views and settings for the solver, from the given frames. */
+function solverInput(frames: Frame[]): Omit<CalibrationInput, "model"> {
   const target = $state.snapshot(session.target);
-  const input: CalibrationInput = {
-    model: session.model,
+  return {
     imageSize: [frames[0].width, frames[0].height],
     outlierSigma: session.outlierSigma,
     views: frames.map((f) => {
@@ -126,6 +122,39 @@ export async function solve(): Promise<boolean> {
       return { frameId: f.id, obj, img: Float64Array.from(f.corners) };
     }),
   };
+}
+
+/** Frames needed for a comparison: 5 folds, each leaving at least MIN_FRAMES to fit. */
+export const MIN_COMPARE_FRAMES = 8;
+
+/** Compare the lens models by cross-validation over the included frames. */
+export async function compareModels(): Promise<void> {
+  const frames = includedFrames();
+  if (frames.length < MIN_COMPARE_FRAMES) {
+    session.compareError = `Comparing models needs at least ${MIN_COMPARE_FRAMES} frames; have ${frames.length}.`;
+    return;
+  }
+  const key = compareKey();
+  session.comparing = true;
+  session.compareProgress = 0;
+  session.compareError = null;
+  try {
+    const r = await runComparison({ models: ["opencv4", "opencv5", "opencv8"], ...solverInput(frames) }, (p) => (session.compareProgress = p));
+    session.comparison = { ...r, key };
+  } catch (err) {
+    session.compareError = String((err as Error)?.message ?? err);
+  } finally {
+    session.comparing = false;
+  }
+}
+
+export async function solve(): Promise<boolean> {
+  const frames = includedFrames();
+  if (frames.length < MIN_FRAMES) {
+    session.solveError = `Need at least ${MIN_FRAMES} frames with a detected board; have ${frames.length}.`;
+    return false;
+  }
+  const input: CalibrationInput = { model: session.model, ...solverInput(frames) };
   const key = solveKey();
   session.solving = true;
   session.solveError = null;

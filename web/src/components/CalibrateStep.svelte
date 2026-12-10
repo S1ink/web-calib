@@ -5,6 +5,7 @@
   import { includedFrames, session, solveKey, usableFrames } from "../lib/session.svelte";
   import CoverageMap from "./CoverageMap.svelte";
   import FrameViewer from "./FrameViewer.svelte";
+  import ModelComparison from "./ModelComparison.svelte";
   import PerFrameChart from "./PerFrameChart.svelte";
   import ResidualScatter from "./ResidualScatter.svelte";
   import UndistortPreview from "./UndistortPreview.svelte";
@@ -152,6 +153,10 @@
           </p>
         {/if}
       </div>
+    </div>
+
+    <div class="panel">
+      <ModelComparison />
     </div>
 
     <div class="panel" class:stale={!upToDate}>

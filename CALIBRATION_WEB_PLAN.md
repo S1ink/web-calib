@@ -58,6 +58,7 @@ Data flow: capture/upload → detect corners (OpenCV.js or Pyodide) → keep onl
 - [x] Solver: custom LM in TS that uses the block structure (intrinsics + 6 per frame), done early; see `docs/ts-solver.md`. 59–212 ms in the browser, matches cv2's converged results. Board warp still to add.
 - [ ] Board warp (already in `target/warp.py`) included in the joint solve
 - [x] Outlier rejection inside the solve (repeat kσ rejection). Threshold per view: k · max(σ, σ of that view), σ from the inliers' median residual (Rayleigh). The per-view term matters on real data: one hand-held, slightly blurred frame (uniform 0.6–1 px residuals, random directions) lost 30 of 50 corners with a single global σ, and none with the per-view one. On the real session at 5σ: 11 of 1225 corners rejected, RMS 0.414 → 0.274 px, browser = `cv2.calibrateCamera` on the same inliers to 4e-8 px. Shown in the UI (setting, counts, red dots per frame, magenta circles in the frame viewer), in the session ZIP and JSON export, and mirrored in `check_native.py`. Caveat surfaced in the UI: with a model that does not fit (OPENCV5 on this lens, σ 1.4 px), rejection removes good edge corners.
+- [x] Model comparison by cross-validation (`calib/crossval.ts`, "Which lens model?" panel): 5 interleaved folds; each held-out frame gets its pose refitted with the lens fixed (same kσ rule, threshold ≥ k·σ of the training fit). Recommendation: the fewest coefficients not significantly worse than the best, paired over frames on log(MSE ratio) (within 2 SE) and within 10% of the best. The first version used raw MSE differences and recommended OPENCV5 at 20× OPENCV8's held-out error, because a few frames where OPENCV5 extrapolated badly inflated the SE. Real webcam: held-out RMS OPENCV4 4.57, OPENCV5 6.38, OPENCV8 0.318 px (fit 0.274), OPENCV8 recommended, 1.2 s. Synthetic OPENCV5 lens: OPENCV5 recommended (OPENCV8 as good, more coefficients); synthetic rational lens: OPENCV8.
 - [ ] Residual diagnostics: vector field, binned residual grid, worst frames, residual-direction plot
 - [ ] Model selection table: OPENCV5/8/12 vs spline grid sizes (RMS vs cross-validation)
 - Done when: reproduces the README numbers on synthetic data (spline 11×8 true error ≈0.07 px)
@@ -108,7 +109,6 @@ Data flow: capture/upload → detect corners (OpenCV.js or Pyodide) → keep onl
 
 ## Next session: start here
 Phases 0 and 1 are mostly done (see the Phase 1 status lines). Next steps:
-1. **Model comparison with cross-validation** (Phase 2): OPENCV5 vs OPENCV8 (and later splined) on held-out frames, so the extra coefficients are justified by prediction, not by RMS.
-2. Live webcam undistortion (reuse `lib/undistort.ts` on video frames, or WebGL).
-3. Phase 2 in the solver: splined stereographic model, light regularisation, a model-selection table with cross-validation. Board warp matters less with glass screen targets.
-4. Checkerboard targets: Pyodide `findChessboardCornersSB` on uploads, or a custom OpenCV.js build.
+1. Live webcam undistortion (reuse `lib/undistort.ts` on video frames, or WebGL).
+2. Phase 2 in the solver: splined stereographic model (add it to the model comparison), light regularisation. Board warp matters less with glass screen targets.
+3. Checkerboard targets: Pyodide `findChessboardCornersSB` on uploads, or a custom OpenCV.js build.

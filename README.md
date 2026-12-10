@@ -4,7 +4,7 @@ A static web app that takes you from printing a calibration target to a calibrat
 
 1. **Target:** generate a ChArUco board as a true-scale vector PDF (with a 100 mm check ruler) or SVG, or **show it on an iPad or monitor**: the board is drawn in whole device pixels from a link opened on the display, and its size in mm comes from the pixel pitch.
 2. **Capture:** upload photos, use a webcam (live corner overlay, space to capture), or try the bundled sample images. ChArUco detection runs in OpenCV.js in a worker. A coverage map shows which parts of the image still need corners.
-3. **Calibrate:** OPENCV4/5/8 lens models, solved by a TypeScript block-sparse Levenberg–Marquardt solver (tens of milliseconds). Rejects outlier corners (kσ, per frame) and shows which. Shows parameter uncertainties, residuals, per-frame RMS (click a bar to exclude a frame), coverage and a before/after undistortion slider.
+3. **Calibrate:** OPENCV4/5/8 lens models, solved by a TypeScript block-sparse Levenberg–Marquardt solver (tens of milliseconds). Rejects outlier corners (kσ, per frame) and shows which. Compares the lens models on held-out frames (cross-validation) and recommends the simplest one that predicts as well as the best. Shows parameter uncertainties, residuals, per-frame RMS (click a bar to exclude a frame), coverage and a before/after undistortion slider.
 4. **Export:** OpenCV `FileStorage` YAML, JSON, and ROS `camera_info` YAML.
 
 The plan, phases and design decisions are in [CALIBRATION_WEB_PLAN.md](CALIBRATION_WEB_PLAN.md). The findings behind them are in [docs/phase0-findings.md](docs/phase0-findings.md) (Pyodide and OpenCV.js feasibility) and [docs/ts-solver.md](docs/ts-solver.md) (the solver and its comparison with OpenCV).

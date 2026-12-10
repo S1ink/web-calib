@@ -43,6 +43,12 @@ export interface CalibrateOptions {
    * go. 0 or undefined: off.
    */
   outlierSigma?: number;
+  /**
+   * Lower bound for the global sigma used by outlier rejection (px). For
+   * evaluating held-out views with a lens fitted elsewhere: their threshold is
+   * then at least k times the fit's sigma, as it would have been in the fit.
+   */
+  sigmaFloorPx?: number;
   maxIterations?: number;
   /** Stop when an accepted step lowers the cost by less than this fraction. */
   costTolerance?: number;
@@ -129,7 +135,7 @@ export function calibrate(views: View[], options: CalibrateOptions): Calibration
   if (k > 0) {
     for (let round = 0; round < 10; round++) {
       const res = residualNorms(views, options.model, params, R, t);
-      const sigma = robustSigma(res, active);
+      const sigma = Math.max(robustSigma(res, active), options.sigmaFloorPx ?? 0);
       threshold = k * sigma;
       viewThresholds = res.map((n, j) => {
         const sv = robustSigma([n], [active[j]], MIN_VIEW_SIGMA_POINTS);
