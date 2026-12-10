@@ -39,15 +39,19 @@ Data flow: capture/upload → detect corners (OpenCV.js or Pyodide) → keep onl
 
 ### Phase 1: OpenCV baseline MVP
 - [x] Vite + TS scaffold (Svelte, in `web/`)
-- [ ] GitHub Action that deploys to Pages
-- [ ] Pattern generator: checkerboard / circle grid / ChArUco → SVG/PDF at true scale, with a ruler for checking print scale
-- [ ] Input: webcam (`getUserMedia`, ask for max resolution, try to lock focus with `ImageCapture`) plus drag-and-drop images
-- [ ] Detection in a worker; overlay detected corners
-- [ ] Calibrate with OPENCV5 / OPENCV8 (MRCalibration `camera/opencv_backend.py`)
-- [ ] Results: K, distortion, RMS, per-frame RMS (click a frame to exclude it), coverage heatmap
-- [ ] Undistortion preview (before/after slider, live webcam)
-- [ ] Export: OpenCV YAML, JSON, ROS `camera_info`
+- [x] GitHub Action that builds, tests and deploys to Pages (`.github/workflows/deploy.yml`)
+- [x] Pattern generator: ChArUco → vector PDF/SVG at true scale, with a 100 mm ruler (verified: 25.0 mm squares, 100.0 mm ruler at 254 dpi). Checkerboard and circle grid not yet: official OpenCV.js has no `findChessboardCorners`/`findCirclesGrid`
+- [x] Input: webcam (max resolution, focus lock via `focusMode: manual` where supported, live corner overlay) plus drag-and-drop images, plus 24 bundled synthetic sample images with known truth. Webcam not yet tested on real hardware
+- [x] Detection in a worker (OpenCV.js 4.12, self-hosted and checksummed); overlay detected corners
+- [x] Calibrate with OPENCV4/5/8 using the TS solver (re-solves automatically when inputs change)
+- [x] Results: K, distortion ±1σ, RMS, residual scatter and per-frame residual vectors, per-frame RMS (click to exclude), coverage heatmap
+- [x] Undistortion preview (before/after slider on a captured frame). Live webcam undistortion not yet
+- [x] Export: OpenCV YAML (round-trips through `cv2.FileStorage`), JSON, ROS `camera_info`
 - Done when: a real webcam is calibrated end to end; matches native OpenCV on the same images
+- [x] Screen targets (iPad / monitor): board drawn in whole device pixels from a `#screen=` link, iPad presets, mm from pixel pitch. Detection of the on-screen canvas: all 54 corners, spread ±0.008 px
+- [x] "Download session" ZIP + `scripts/check_native.py`: on the sample set, browser vs native detections within 0.0001 px, solver vs `cv2.calibrateCamera` within 5e-7 px
+- [x] **Real camera, 2026-12-09:** USB webcam (cx 992, cy 584, so likely 1920×1080; f 787 px gives ~101° horizontal FOV at that width) with an iPad 10.9" screen target, 27 frames, 1225 corners, OPENCV8 RMS 0.414 px, solved in 81 ms. `check_native.py`: same points → browser and `cv2.calibrateCamera` agree to 3e-7 px (**done-when criterion met**). Detections agree with native OpenCV 4.10 at median 0.006 px, but a few corners differ by up to 5.2 px (one detector or the other misplaced them; the browser's max residual is 4.8 px), so a fully native run differs by 0.56 px median. Outlier rejection (Phase 2) is the fix.
+- **Status 2026-12-09:** the sample images calibrate end to end in the browser and match native OpenCV on the same images to within 0.06 px (fx 904.66, fy 902.62, cx 645.54, cy 478.67; truth 905 / 903 / 645.5 / 478). **Still open:** a real webcam, live undistortion, and checkerboard/circle-grid targets.
 
 ### Phase 2: Lens models that actually fit (mrcal features 1, 4, 5, 6)
 - [ ] Move the splined stereographic model from `docsfig/models.py` into the library (B-spline correction on stereographic projection, with regularization)
@@ -103,7 +107,8 @@ Data flow: capture/upload → detect corners (OpenCV.js or Pyodide) → keep onl
 - Cite mrcal (Apache-2.0); include its license notice if any code is copied
 
 ## Next session: start here
-Phase 0 is done (`docs/phase0-findings.md`), and the TS block-sparse solver exists (`docs/ts-solver.md`, `web/src/calib/`). Next steps:
-1. Phase 1 MVP: pattern generator, upload/webcam input, ChArUco detection with OpenCV.js in a worker, **calibrate with the TS solver**, results and export. Add the GitHub Pages deploy Action. Pyodide becomes optional (a reference and a regression oracle), so the 44 MB load is no longer on the main path.
-2. Extend the solver for Phase 2: board warp, kσ outlier rejection, the splined stereographic model, and light regularisation.
-3. Open checks from the spike: real ChArUco photo through both detectors; Firefox/Safari/mobile.
+Phases 0 and 1 are mostly done (see the Phase 1 status lines). Next steps:
+1. **kσ outlier rejection in the solver** (Phase 2): the real-camera session has a few mis-detected corners (up to 5 px) that move an OPENCV8 fit by ~0.5 px.
+2. Live webcam undistortion (reuse `lib/undistort.ts` on video frames, or WebGL).
+3. Phase 2 in the solver: kσ outlier rejection, splined stereographic model, light regularisation, a model-selection table with cross-validation. Board warp matters less with glass screen targets.
+4. Checkerboard targets: Pyodide `findChessboardCornersSB` on uploads, or a custom OpenCV.js build.

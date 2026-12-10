@@ -4,7 +4,11 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "fetch-opencv": "node scripts/fetch-opencv.mjs",
+    "predev": "node scripts/fetch-opencv.mjs",
     "dev": "vite",
+    "dev:lan": "node scripts/fetch-opencv.mjs && vite --host",
+    "prebuild": "node scripts/fetch-opencv.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json && tsc -p tsconfig.test.json",

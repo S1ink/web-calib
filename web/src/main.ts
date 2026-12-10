@@ -1,9 +1,15 @@
-import { mount } from 'svelte'
-import './app.css'
-import App from './App.svelte'
+import { mount } from "svelte";
+import "./app.css";
+import App from "./App.svelte";
+import ScreenTarget from "./components/ScreenTarget.svelte";
+import { parseScreenHash } from "./lib/screen";
 
-const app = mount(App, {
-  target: document.getElementById('app')!,
-})
+// "#screen=..." turns this device into a full-screen calibration target.
+const board = parseScreenHash(location.hash);
+const target = document.getElementById("app")!;
+if (board) mount(ScreenTarget, { target, props: { board } });
+else mount(App, { target });
 
-export default app
+window.addEventListener("hashchange", () => {
+  if (!!parseScreenHash(location.hash) !== !!board) location.reload();
+});

@@ -25,3 +25,4 @@ dist-ssr
 
 # Built by scripts/build_mrcalibration_wheel.sh
 public/wheels/
+public/vendor/

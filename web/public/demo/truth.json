@@ -1,0 +1,64 @@
+{
+ "description": "Synthetic renders of the default ChArUco target through a known OPENCV5 lens",
+ "image_size": [
+  1280,
+  960
+ ],
+ "K": [
+  [
+   905.0,
+   0.0,
+   645.5
+  ],
+  [
+   0.0,
+   903.0,
+   478.0
+  ],
+  [
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "dist": [
+  -0.28,
+  0.095,
+  0.0008,
+  -0.0005,
+  -0.013
+ ],
+ "target": {
+  "squaresX": 10,
+  "squaresY": 7,
+  "squareMm": 25.0,
+  "markerMm": 18.0,
+  "dictionary": "DICT_5X5_100"
+ },
+ "images": [
+  "demo_00.jpg",
+  "demo_01.jpg",
+  "demo_02.jpg",
+  "demo_03.jpg",
+  "demo_04.jpg",
+  "demo_05.jpg",
+  "demo_06.jpg",
+  "demo_07.jpg",
+  "demo_08.jpg",
+  "demo_09.jpg",
+  "demo_10.jpg",
+  "demo_11.jpg",
+  "demo_12.jpg",
+  "demo_13.jpg",
+  "demo_14.jpg",
+  "demo_15.jpg",
+  "demo_16.jpg",
+  "demo_17.jpg",
+  "demo_18.jpg",
+  "demo_19.jpg",
+  "demo_20.jpg",
+  "demo_21.jpg",
+  "demo_22.jpg",
+  "demo_23.jpg"
+ ]
+}
