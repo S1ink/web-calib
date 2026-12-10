@@ -134,3 +134,46 @@ describe("covariance", () => {
     z.forEach((v) => expect(Math.abs(v)).toBeLessThan(4));
   });
 });
+
+describe("outlier rejection", () => {
+  const fixture = loadFixture("wide");
+  const clean = fixtureViews(fixture);
+  const model = new OpenCVModel(8);
+  const base = calibrate(clean, { model, imageSize: fixture.image_size });
+
+  // Corrupt 12 corners across 6 views by 3-15 px (like a mis-detected corner).
+  const corrupted = clean.map((v) => ({ obj: v.obj, img: Float64Array.from(v.img) }));
+  const injected = new Set<string>();
+  let seed = 1;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let n = 0; n < 12; n++) {
+    const j = (n * 7) % corrupted.length;
+    const k = Math.floor(rand() * (corrupted[j].img.length / 2));
+    const mag = 3 + 12 * rand();
+    const ang = 2 * Math.PI * rand();
+    corrupted[j].img[2 * k] += mag * Math.cos(ang);
+    corrupted[j].img[2 * k + 1] += mag * Math.sin(ang);
+    injected.add(`${j}:${k}`);
+  }
+
+  it("rejects nothing on clean data", () => {
+    const r = calibrate(clean, { model, imageSize: fixture.image_size, outlierSigma: 5 });
+    expect(r.outlierCount).toBeLessThanOrEqual(1);
+    expect(r.sigmaPx).toBeCloseTo(0.2, 1); // the fixture's pixel noise
+  });
+
+  it("finds the corrupted corners and recovers the clean solution", () => {
+    const off = calibrate(corrupted, { model, imageSize: fixture.image_size });
+    const on = calibrate(corrupted, { model, imageSize: fixture.image_size, outlierSigma: 5 });
+    const rejected = new Set<string>();
+    on.inliers.forEach((a, j) => a.forEach((x, k) => !x && rejected.add(`${j}:${k}`)));
+    for (const key of injected) expect(rejected.has(key)).toBe(true);
+    expect(rejected.size).toBeLessThanOrEqual(injected.size + 2);
+    const rays = observedRays(clean, base.poses);
+    const errOn = projectionDifference(model, Float64Array.from(on.params), Float64Array.from(base.params), rays);
+    const errOff = projectionDifference(model, Float64Array.from(off.params), Float64Array.from(base.params), rays);
+    console.log(`outliers: without rejection ${errOff.max.toFixed(3)} px from the clean fit, with ${errOn.max.toFixed(4)} px; ${rejected.size} rejected`);
+    expect(errOn.max).toBeLessThan(0.05);
+    expect(errOn.max).toBeLessThan(errOff.max / 5);
+  });
+});

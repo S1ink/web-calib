@@ -21,7 +21,9 @@
     const r = session.result;
     if (!r || !frame) return null;
     const j = r.frameIds.indexOf(frame.id);
-    return j < 0 ? null : { res: r.residuals[j], rms: r.perViewRms[j] };
+    if (j < 0) return null;
+    const inl = r.inliers[j];
+    return { res: r.residuals[j], rms: r.perViewRms[j], inl, rejected: inl.length - inl.reduce((s, x) => s + x, 0) };
   });
 </script>
 
@@ -32,7 +34,10 @@
     {#if frame}
       <div class="head">
         <strong>{frame.name}</strong>
-        <span class="muted">{frame.width} × {frame.height}, {frame.ids.length} corners{residuals ? `, RMS ${residuals.rms.toFixed(3)} px` : ""}</span>
+        <span class="muted">
+          {frame.width} × {frame.height}, {frame.ids.length} corners{residuals ? `, RMS ${residuals.rms.toFixed(3)} px` : ""}
+          {#if residuals?.rejected}<span class="rej">, {residuals.rejected} rejected as outliers</span>{/if}
+        </span>
         {#if residuals}
           <label class="small">Residual ×<input type="range" min="10" max="500" step="10" bind:value={gain} /> {gain}</label>
         {/if}
@@ -42,7 +47,8 @@
         {#if url}<img src={url} alt={frame.name} />{/if}
         <svg viewBox="0 0 {frame.width} {frame.height}">
           {#each { length: frame.ids.length } as _, k}
-            <circle cx={frame.corners[2 * k]} cy={frame.corners[2 * k + 1]} r={frame.width / 250} class="corner" />
+            {@const out = residuals && residuals.inl[k] === 0}
+            <circle cx={frame.corners[2 * k]} cy={frame.corners[2 * k + 1]} r={frame.width / (out ? 90 : 250)} class={out ? "outlier" : "corner"} />
           {/each}
           {#if residuals && residuals.res.length === frame.corners.length}
             {#each { length: frame.ids.length } as _, k}
@@ -58,7 +64,7 @@
           {/if}
         </svg>
       </div>
-      {#if residuals}<p class="muted small">Red lines: residual (observed − projected), magnified {gain}×. Neighbouring corners pointing the same way means the model does not fit.</p>{/if}
+      {#if residuals}<p class="muted small">Red lines: residual (observed − projected), magnified {gain}×. Neighbouring corners pointing the same way means the model does not fit. Large magenta circles: corners rejected as outliers (not used in the solve).</p>{/if}
     {/if}
   </div>
 </div>
@@ -113,5 +119,13 @@
   }
   .res {
     stroke: #ef4444;
+  }
+  .outlier {
+    fill: none;
+    stroke: #d946ef;
+    stroke-width: 3;
+  }
+  .rej {
+    color: var(--bad);
   }
 </style>

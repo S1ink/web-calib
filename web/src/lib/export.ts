@@ -45,6 +45,12 @@ export function toJson({ result, model, target, cameraName }: ExportInput): stri
       rms_px: result.rms,
       frames_used: result.frameIds.length,
       per_frame_rms_px: result.perViewRms,
+      outlier_rejection: {
+        k_sigma: result.outlierSigma,
+        threshold_px: result.outlierThresholdPx,
+        residual_sigma_px: result.sigmaPx,
+        rejected_corners: result.outlierCount,
+      },
       target: { type: "charuco", ...target },
       calibrated_at: result.solvedAt,
       generator: "camera calibration web app (TypeScript LM solver)",

@@ -6,9 +6,9 @@ import type { CalibrationInput, CalibrationOutput } from "../lib/calibration";
 
 self.onmessage = (e: MessageEvent<CalibrationInput>) => {
   try {
-    const { model: name, imageSize, views } = e.data;
+    const { model: name, imageSize, views, outlierSigma } = e.data;
     const model = LENS_MODELS[name]();
-    const r = calibrate(views, { model, imageSize });
+    const r = calibrate(views, { model, imageSize, outlierSigma });
     const params = Float64Array.from(r.params);
     const R = new Float64Array(9);
     const pix = new Float64Array(2);
@@ -40,6 +40,7 @@ self.onmessage = (e: MessageEvent<CalibrationInput>) => {
       K: [fx, 0, cx, 0, fy, cy, 0, 0, 1],
       dist: r.params.slice(4),
       solvedAt: new Date().toISOString(),
+      outlierSigma,
     };
     self.postMessage({ type: "result", result });
   } catch (err) {

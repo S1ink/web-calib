@@ -34,6 +34,15 @@ export interface CalibrateOptions {
    * the full solve. Default: true unless init is an explicit params vector.
    */
   staged?: boolean;
+  /**
+   * Outlier rejection: after solving, drop corners whose residual exceeds
+   * k * max(sigma, sigma of their view), with sigmas estimated robustly from the
+   * inliers' residuals, re-solve, and repeat until the inlier set stops
+   * changing. The per-view term keeps a uniformly noisier view (slight blur)
+   * from losing its corners: only points that stand out within their own view
+   * go. 0 or undefined: off.
+   */
+  outlierSigma?: number;
   maxIterations?: number;
   /** Stop when an accepted step lowers the cost by less than this fraction. */
   costTolerance?: number;
@@ -48,9 +57,22 @@ export interface CalibrationResult {
   paramStd: number[];
   /** Intrinsics covariance (row-major), marginalised over poses. */
   covariance: number[];
+  /** RMS over the inliers (all points when rejection is off). */
   rms: number;
+  /** Per-view RMS over that view's inliers (NaN if a view has none). */
   perViewRms: number[];
   poses: Pose[];
+  /** Per view, 1 for each point used in the final solve, 0 for rejected outliers. */
+  inliers: Uint8Array[];
+  outlierCount: number;
+  /** Lowest per-view rejection threshold, k * sigma (px); 0 if rejection is off. */
+  outlierThresholdPx: number;
+  /** Per view, the rejection threshold used (px); 0 if rejection is off. */
+  viewThresholdsPx: number[];
+  /** Robust per-axis residual sigma of the inliers (px). */
+  sigmaPx: number;
+  /** Views left with too few inliers to constrain a pose; they no longer affect the solve. */
+  droppedViews: number[];
   /** Total LM iterations, over all stages. */
   iterations: number;
   stopReason: "converged" | "max-iterations" | "no-progress";
@@ -97,14 +119,101 @@ export function calibrate(views: View[], options: CalibrateOptions): Calibration
       rmsHistory.push(...r.rmsHistory);
     }
   }
-  const result = refine(views, options, params, R, t, userFixed, true);
+  const active = views.map((v) => new Uint8Array(v.img.length / 2).fill(1));
+  let result = refine(views, options, params, R, t, userFixed, true, active);
+  iterations += result.iterations;
+  rmsHistory.push(...result.rmsHistory);
+  let threshold = 0;
+  let viewThresholds = views.map(() => 0);
+  const k = options.outlierSigma ?? 0;
+  if (k > 0) {
+    for (let round = 0; round < 10; round++) {
+      const res = residualNorms(views, options.model, params, R, t);
+      const sigma = robustSigma(res, active);
+      threshold = k * sigma;
+      viewThresholds = res.map((n, j) => {
+        const sv = robustSigma([n], [active[j]], MIN_VIEW_SIGMA_POINTS);
+        return k * Math.max(sigma, sv);
+      });
+      let changed = false;
+      res.forEach((norms, j) => {
+        const thr = viewThresholds[j];
+        let n = 0;
+        for (let i = 0; i < norms.length; i++) n += norms[i] <= thr ? 1 : 0;
+        const keepView = n >= MIN_VIEW_POINTS;
+        for (let i = 0; i < norms.length; i++) {
+          const a = keepView && norms[i] <= thr ? 1 : 0;
+          if (a !== active[j][i]) changed = true;
+          active[j][i] = a;
+        }
+      });
+      if (!changed) break;
+      result = refine(views, options, params, R, t, userFixed, true, active);
+      iterations += result.iterations;
+      rmsHistory.push(...result.rmsHistory);
+    }
+  }
+  const outlierCount = active.reduce((s, a) => s + a.length - a.reduce((x, y) => x + y, 0), 0);
   return {
     ...result,
-    iterations: iterations + result.iterations,
-    rmsHistory: [...rmsHistory, ...result.rmsHistory],
+    inliers: active,
+    outlierCount,
+    outlierThresholdPx: threshold,
+    viewThresholdsPx: viewThresholds,
+    sigmaPx: robustSigma(residualNorms(views, options.model, params, R, t), active),
+    droppedViews: active.flatMap((a, j) => (a.some((x) => x) ? [] : [j])),
+    iterations,
+    rmsHistory,
     initialParams,
     timeMs: performance.now() - t0,
   };
+}
+
+/** Fewer inliers than this and a view's pose is not trusted: the whole view is dropped. */
+const MIN_VIEW_POINTS = 6;
+/** A view's own sigma is used only when it has at least this many inliers. */
+const MIN_VIEW_SIGMA_POINTS = 12;
+
+/** Residual (du, dv) of every point under the given estimate, flat per view. */
+export function residualVectors(views: View[], model: LensModel, params: Float64Array, R: Float64Array, t: Float64Array): Float64Array[] {
+  const pix = new Float64Array(2);
+  return views.map((v, j) => {
+    const out = new Float64Array(v.img.length);
+    const r = 9 * j, q = 3 * j;
+    for (let k = 0; k < v.img.length / 2; k++) {
+      const X = v.obj[3 * k], Y = v.obj[3 * k + 1], Z = v.obj[3 * k + 2];
+      model.project(
+        params,
+        R[r] * X + R[r + 1] * Y + R[r + 2] * Z + t[q],
+        R[r + 3] * X + R[r + 4] * Y + R[r + 5] * Z + t[q + 1],
+        R[r + 6] * X + R[r + 7] * Y + R[r + 8] * Z + t[q + 2],
+        pix,
+      );
+      out[2 * k] = v.img[2 * k] - pix[0];
+      out[2 * k + 1] = v.img[2 * k + 1] - pix[1];
+    }
+    return out;
+  });
+}
+
+function residualNorms(views: View[], model: LensModel, params: Float64Array, R: Float64Array, t: Float64Array): Float64Array[] {
+  return residualVectors(views, model, params, R, t).map((r) => {
+    const n = new Float64Array(r.length / 2);
+    for (let k = 0; k < n.length; k++) n[k] = Math.hypot(r[2 * k], r[2 * k + 1]);
+    return n;
+  });
+}
+
+/**
+ * Robust per-axis sigma from residual magnitudes of the active points: for 2D
+ * Gaussian noise the magnitude is Rayleigh distributed, median = sigma * sqrt(2 ln 2).
+ */
+function robustSigma(norms: Float64Array[], active: Uint8Array[], minPoints = 1): number {
+  const vals: number[] = [];
+  norms.forEach((n, j) => n.forEach((v, i) => active[j][i] && vals.push(v)));
+  if (vals.length < minPoints) return 0;
+  vals.sort((a, b) => a - b);
+  return vals[Math.floor(vals.length / 2)] / Math.sqrt(2 * Math.LN2);
 }
 
 /** One LM solve from (params, R, t), updated in place. */
@@ -116,14 +225,25 @@ function refine(
   t: Float64Array,
   fixedList: number[],
   final: boolean,
-): Omit<CalibrationResult, "initialParams" | "timeMs"> {
+  active?: Uint8Array[],
+): Omit<CalibrationResult, "initialParams" | "timeMs" | "inliers" | "outlierCount" | "outlierThresholdPx" | "viewThresholdsPx" | "sigmaPx" | "droppedViews"> {
   const { model } = options;
   const ni = model.paramNames.length;
   const nv = views.length;
   const maxIterations = options.maxIterations ?? 500;
   const costTolerance = options.costTolerance ?? 1e-14;
   const fixed = new Set(fixedList);
-  const nPoints = views.reduce((s, v) => s + v.img.length / 2, 0);
+  const on = (j: number, k: number) => !active || active[j][k] === 1;
+  const nPoints = views.reduce((s, v, j) => {
+    let n = 0;
+    for (let k = 0; k < v.img.length / 2; k++) n += on(j, k) ? 1 : 0;
+    return s + n;
+  }, 0);
+  // Views with no active points keep their pose; their blocks are made trivially invertible.
+  const viewOn = views.map((v, j) => {
+    for (let k = 0; k < v.img.length / 2; k++) if (on(j, k)) return true;
+    return false;
+  });
 
   // ---- buffers ----
   const U = new Float64Array(ni * ni);
@@ -153,7 +273,10 @@ function refine(
       const { obj, img } = views[j];
       const r = 9 * j, q = 3 * j;
       let sum = 0;
+      let count = 0;
       for (let k = 0, n = img.length / 2; k < n; k++) {
+        if (!on(j, k)) continue;
+        count++;
         const X = obj[3 * k], Y = obj[3 * k + 1], Z = obj[3 * k + 2];
         const px = Rs[r] * X + Rs[r + 1] * Y + Rs[r + 2] * Z + ts[q];
         const py = Rs[r + 3] * X + Rs[r + 4] * Y + Rs[r + 5] * Z + ts[q + 1];
@@ -163,7 +286,7 @@ function refine(
         const eu = pix[0] - img[2 * k], ev = pix[1] - img[2 * k + 1];
         sum += eu * eu + ev * ev;
       }
-      if (perView) perView.push(Math.sqrt(sum / (img.length / 2)));
+      if (perView) perView.push(count ? Math.sqrt(sum / count) : NaN);
       total += sum;
     }
     return total;
@@ -177,6 +300,7 @@ function refine(
       const r = 9 * j, q = 3 * j;
       const Vj = 36 * j, Wj = ni * POSE * j, gj = POSE * j;
       for (let k = 0, n = img.length / 2; k < n; k++) {
+        if (!on(j, k)) continue;
         const X = obj[3 * k], Y = obj[3 * k + 1], Z = obj[3 * k + 2];
         const ax = R[r] * X + R[r + 1] * Y + R[r + 2] * Z;
         const ay = R[r + 3] * X + R[r + 4] * Y + R[r + 5] * Z;
@@ -212,6 +336,7 @@ function refine(
         }
       }
       for (let a = 0; a < POSE; a++) for (let b = 0; b < a; b++) V[Vj + a * 6 + b] = V[Vj + b * 6 + a];
+      if (!viewOn[j]) for (let a = 0; a < POSE; a++) V[Vj + a * 7] = 1;
     }
     for (let a = 0; a < ni; a++) for (let b = 0; b < a; b++) U[a * ni + b] = U[b * ni + a];
     for (const f of fixed) U[f * ni + f] = 1;
@@ -347,7 +472,7 @@ function refine(
   // ---- outputs ----
   buildNormalEquations();
   const covUnit = solveStep(0, true);
-  const dof = Math.max(1, 2 * nPoints - (ni - fixed.size) - POSE * nv);
+  const dof = Math.max(1, 2 * nPoints - (ni - fixed.size) - POSE * viewOn.filter(Boolean).length);
   const sigma2 = F / dof;
   const covariance = covUnit ? Array.from(covUnit, (v) => v * sigma2) : new Array(ni * ni).fill(NaN);
   for (const f of fixed) for (let a = 0; a < ni; a++) { covariance[f * ni + a] = 0; covariance[a * ni + f] = 0; }

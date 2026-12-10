@@ -119,6 +119,7 @@ export async function solve(): Promise<boolean> {
   const input: CalibrationInput = {
     model: session.model,
     imageSize: [frames[0].width, frames[0].height],
+    outlierSigma: session.outlierSigma,
     views: frames.map((f) => {
       const obj = new Float64Array(f.ids.length * 3);
       f.ids.forEach((id, k) => obj.set(cornerPosition(target, id), 3 * k));
@@ -194,6 +195,11 @@ export async function sessionZip(): Promise<Uint8Array> {
           rms: r.rms,
           frameFiles: r.frameIds.map((id) => frames[session.frames.findIndex((f) => f.id === id)]?.file),
           perViewRms: r.perViewRms,
+          outlierSigma: r.outlierSigma,
+          outlierThresholdPx: r.outlierThresholdPx,
+          viewThresholdsPx: r.viewThresholdsPx,
+          /** Per entry of frameFiles: 1 = corner used, 0 = rejected, in the frame's corner order. */
+          inliers: r.inliers.map((a) => Array.from(a)),
         }
       : null,
   };

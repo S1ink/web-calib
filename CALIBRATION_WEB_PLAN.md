@@ -50,14 +50,14 @@ Data flow: capture/upload → detect corners (OpenCV.js or Pyodide) → keep onl
 - Done when: a real webcam is calibrated end to end; matches native OpenCV on the same images
 - [x] Screen targets (iPad / monitor): board drawn in whole device pixels from a `#screen=` link, iPad presets, mm from pixel pitch. Detection of the on-screen canvas: all 54 corners, spread ±0.008 px
 - [x] "Download session" ZIP + `scripts/check_native.py`: on the sample set, browser vs native detections within 0.0001 px, solver vs `cv2.calibrateCamera` within 5e-7 px
-- [x] **Real camera, 2026-12-09:** USB webcam (cx 992, cy 584, so likely 1920×1080; f 787 px gives ~101° horizontal FOV at that width) with an iPad 10.9" screen target, 27 frames, 1225 corners, OPENCV8 RMS 0.414 px, solved in 81 ms. `check_native.py`: same points → browser and `cv2.calibrateCamera` agree to 3e-7 px (**done-when criterion met**). Detections agree with native OpenCV 4.10 at median 0.006 px, but a few corners differ by up to 5.2 px (one detector or the other misplaced them; the browser's max residual is 4.8 px), so a fully native run differs by 0.56 px median. Outlier rejection (Phase 2) is the fix.
+- [x] **Real camera, 2026-12-09:** USB webcam (cx 992, cy 584, so likely 1920×1080; f 787 px gives ~101° horizontal FOV at that width) with an iPad 10.9" screen target, 27 frames, 1225 corners, OPENCV8 RMS 0.414 px, solved in 81 ms. `check_native.py`: same points → browser and `cv2.calibrateCamera` agree to 3e-7 px (**done-when criterion met**). Detections agree with native OpenCV 4.10 at median 0.006 px (3 corners differ by ~5 px). Without outlier rejection a fully native run differs by 0.56 px median; with it (below), by 0.23 px.
 - **Status 2026-12-09:** the sample images calibrate end to end in the browser and match native OpenCV on the same images to within 0.06 px (fx 904.66, fy 902.62, cx 645.54, cy 478.67; truth 905 / 903 / 645.5 / 478). **Still open:** a real webcam, live undistortion, and checkerboard/circle-grid targets.
 
 ### Phase 2: Lens models that actually fit (mrcal features 1, 4, 5, 6)
 - [ ] Move the splined stereographic model from `docsfig/models.py` into the library (B-spline correction on stereographic projection, with regularization)
 - [x] Solver: custom LM in TS that uses the block structure (intrinsics + 6 per frame), done early; see `docs/ts-solver.md`. 59–212 ms in the browser, matches cv2's converged results. Board warp still to add.
 - [ ] Board warp (already in `target/warp.py`) included in the joint solve
-- [ ] Outlier rejection inside the solve (repeat kσ rejection)
+- [x] Outlier rejection inside the solve (repeat kσ rejection). Threshold per view: k · max(σ, σ of that view), σ from the inliers' median residual (Rayleigh). The per-view term matters on real data: one hand-held, slightly blurred frame (uniform 0.6–1 px residuals, random directions) lost 30 of 50 corners with a single global σ, and none with the per-view one. On the real session at 5σ: 11 of 1225 corners rejected, RMS 0.414 → 0.274 px, browser = `cv2.calibrateCamera` on the same inliers to 4e-8 px. Shown in the UI (setting, counts, red dots per frame, magenta circles in the frame viewer), in the session ZIP and JSON export, and mirrored in `check_native.py`. Caveat surfaced in the UI: with a model that does not fit (OPENCV5 on this lens, σ 1.4 px), rejection removes good edge corners.
 - [ ] Residual diagnostics: vector field, binned residual grid, worst frames, residual-direction plot
 - [ ] Model selection table: OPENCV5/8/12 vs spline grid sizes (RMS vs cross-validation)
 - Done when: reproduces the README numbers on synthetic data (spline 11×8 true error ≈0.07 px)
@@ -108,7 +108,7 @@ Data flow: capture/upload → detect corners (OpenCV.js or Pyodide) → keep onl
 
 ## Next session: start here
 Phases 0 and 1 are mostly done (see the Phase 1 status lines). Next steps:
-1. **kσ outlier rejection in the solver** (Phase 2): the real-camera session has a few mis-detected corners (up to 5 px) that move an OPENCV8 fit by ~0.5 px.
+1. **Model comparison with cross-validation** (Phase 2): OPENCV5 vs OPENCV8 (and later splined) on held-out frames, so the extra coefficients are justified by prediction, not by RMS.
 2. Live webcam undistortion (reuse `lib/undistort.ts` on video frames, or WebGL).
-3. Phase 2 in the solver: kσ outlier rejection, splined stereographic model, light regularisation, a model-selection table with cross-validation. Board warp matters less with glass screen targets.
+3. Phase 2 in the solver: splined stereographic model, light regularisation, a model-selection table with cross-validation. Board warp matters less with glass screen targets.
 4. Checkerboard targets: Pyodide `findChessboardCornersSB` on uploads, or a custom OpenCV.js build.

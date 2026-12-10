@@ -11,6 +11,7 @@ export type ModelName = keyof typeof MODELS;
 export interface CalibrationInput {
   model: ModelName;
   imageSize: [number, number];
+  outlierSigma: number;
   /** Per frame: object points (mm, flat xyz) and pixels (flat uv). */
   views: { frameId: number; obj: Float64Array; img: Float64Array }[];
 }
@@ -25,6 +26,7 @@ export interface CalibrationOutput extends CalibrationResult {
   K: number[];
   dist: number[];
   solvedAt: string;
+  outlierSigma: number;
 }
 
 let worker: Worker | null = null;

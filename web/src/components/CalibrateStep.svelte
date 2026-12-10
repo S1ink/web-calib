@@ -22,8 +22,19 @@
   });
 
   let rmsById = $derived(new Map(r ? r.frameIds.map((id, j) => [id, r.perViewRms[j]]) : []));
+  let rejectedById = $derived(
+    new Map(r ? r.frameIds.map((id, j) => [id, r.inliers[j].length - r.inliers[j].reduce((s, x) => s + x, 0)]) : []),
+  );
+  let totalPoints = $derived(r ? r.inliers.reduce((s, a) => s + a.length, 0) : 0);
+  const frameName = (id: number) => session.frames.find((f) => f.id === id)?.name ?? `frame ${id}`;
   let worst = $derived(
-    r ? r.frameIds.map((id, j) => ({ id, rms: r.perViewRms[j] })).sort((a, b) => b.rms - a.rms).slice(0, 3) : [],
+    r
+      ? r.frameIds
+          .map((id, j) => ({ id, rms: r.perViewRms[j] }))
+          .filter((w) => Number.isFinite(w.rms))
+          .sort((a, b) => b.rms - a.rms)
+          .slice(0, 3)
+      : [],
   );
 
   function toggle(id: number) {
@@ -57,6 +68,15 @@
         {#each Object.entries(MODELS) as [k, m]}<option value={k}>{m.label}</option>{/each}
       </select>
     </label>
+    <label>
+      Outlier rejection
+      <select bind:value={session.outlierSigma}>
+        <option value={0}>Off</option>
+        <option value={3}>3σ (aggressive)</option>
+        <option value={4}>4σ</option>
+        <option value={5}>5σ</option>
+      </select>
+    </label>
     <span class="muted small">
       Square size used: <strong>{session.target.squareMm} mm</strong> (set on the Target step).
     </span>
@@ -74,6 +94,27 @@
     <div class="two-col" class:stale={!upToDate}>
       <div class="panel">
         <h2>Result <span class="rms">RMS {r.rms.toFixed(4)} px</span></h2>
+        {#if r.outlierSigma > 0}
+          <p class="small outliers">
+            {#if r.outlierCount}
+              Rejected <strong>{r.outlierCount}</strong> of {totalPoints} corners more than {r.outlierSigma}σ from the
+              fit (σ = {r.sigmaPx.toFixed(3)} px, or a noisier frame's own σ; threshold at least
+              {r.outlierThresholdPx.toFixed(2)} px). RMS is over the rest.
+            {:else}
+              No corners more than {r.outlierSigma}σ from the fit (σ = {r.sigmaPx.toFixed(3)} px, threshold at least
+              {r.outlierThresholdPx.toFixed(2)} px).
+            {/if}
+            {#if r.outlierCount && r.sigmaPx > 0.5}
+              <br /><span class="warn-text">The residuals are large overall (σ {r.sigmaPx.toFixed(2)} px), so the model may
+              not fit this lens. Rejection then removes good corners the model cannot explain, usually near the image
+              edges. Try a model with more coefficients before trusting the rejected list.</span>
+            {/if}
+            {#if r.droppedViews.length}
+              <br />Dropped as unreliable (too few corners left):
+              {r.droppedViews.map((j) => frameName(r.frameIds[j])).join(", ")}.
+            {/if}
+          </p>
+        {/if}
         <table class="params">
           <thead>
             <tr><th>Parameter</th><th class="num">Value</th><th class="num">±1σ</th>{#if truthParams}<th class="num">Truth (sample set)</th>{/if}</tr>
@@ -102,7 +143,7 @@
 
       <div class="panel">
         <h2>Residuals</h2>
-        <ResidualScatter residuals={r.residuals} rms={r.rms} />
+        <ResidualScatter residuals={r.residuals} inliers={r.inliers} rms={r.rms} />
         {#if worst.length}
           <p class="small">
             Worst frames:
@@ -115,7 +156,7 @@
 
     <div class="panel" class:stale={!upToDate}>
       <h2>Error per frame</h2>
-      <PerFrameChart frames={usable} {rmsById} overall={r.rms} onToggle={toggle} />
+      <PerFrameChart frames={usable} {rmsById} {rejectedById} overall={r.rms} onToggle={toggle} />
     </div>
 
     <div class="two-col" class:stale={!upToDate}>
@@ -158,6 +199,13 @@
   }
   .params {
     width: 100%;
+  }
+  .outliers {
+    margin-top: -0.3rem;
+    color: var(--muted);
+  }
+  .warn-text {
+    color: var(--warn);
   }
   .stale {
     opacity: 0.55;

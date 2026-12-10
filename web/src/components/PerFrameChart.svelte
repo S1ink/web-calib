@@ -5,12 +5,19 @@
   let {
     frames,
     rmsById,
+    rejectedById,
     overall,
     onToggle,
-  }: { frames: Frame[]; rmsById: Map<number, number>; overall: number; onToggle: (id: number) => void } = $props();
+  }: {
+    frames: Frame[];
+    rmsById: Map<number, number>;
+    rejectedById?: Map<number, number>;
+    overall: number;
+    onToggle: (id: number) => void;
+  } = $props();
 
   const H = 140;
-  let max = $derived(Math.max(overall * 2, ...frames.map((f) => rmsById.get(f.id) ?? 0)) * 1.05 || 1);
+  let max = $derived(Math.max(overall * 2, ...frames.map((f) => rmsById.get(f.id) ?? 0).filter(Number.isFinite)) * 1.05 || 1);
   let barW = $derived(Math.max(6, Math.min(28, 760 / Math.max(1, frames.length))));
   let width = $derived(frames.length * (barW + 3) + 40);
   const y = (v: number) => H - (v / max) * H;
@@ -23,7 +30,9 @@
     <text x="0" y="10" class="axis">{max.toFixed(2)}</text>
     <text x="0" y={H} class="axis">0</text>
     {#each frames as f, i}
-      {@const v = rmsById.get(f.id)}
+      {@const raw = rmsById.get(f.id)}
+      {@const v = raw !== undefined && Number.isFinite(raw) ? raw : undefined}
+      {@const rej = rejectedById?.get(f.id) ?? 0}
       {@const x = 40 + i * (barW + 3)}
       <g
         class="bar"
@@ -34,7 +43,7 @@
         onclick={() => onToggle(f.id)}
         onkeydown={(e) => (e.key === "Enter" || e.key === " ") && onToggle(f.id)}
       >
-        <title>{f.name}: {f.included ? (v !== undefined ? `${v.toFixed(3)} px` : "…") : "excluded"} (click to {f.included ? "exclude" : "include"})</title>
+        <title>{f.name}: {f.included ? (v !== undefined ? `${v.toFixed(3)} px` : raw !== undefined ? "dropped (too few inliers)" : "…") : "excluded"}{rej ? `, ${rej} corner${rej > 1 ? "s" : ""} rejected` : ""} (click to {f.included ? "exclude" : "include"})</title>
         <rect {x} y="0" width={barW} height={H} class="hit" />
         {#if f.included && v !== undefined}
           <rect {x} y={y(v)} width={barW} height={H - y(v)} class="fill" />
@@ -42,11 +51,12 @@
           <rect {x} y={H - 3} width={barW} height="3" class="stub" />
         {/if}
         <text x={x + barW / 2} y={H + 14} class="label" text-anchor="middle">{i + 1}</text>
+        {#if rej}<circle cx={x + barW / 2} cy={Math.max(6, (v !== undefined ? y(v) : H) - 6)} r="2.5" class="rejdot" />{/if}
       </g>
     {/each}
   </svg>
 </div>
-<p class="muted small">Dashed line: overall RMS. Click a bar to exclude that frame (or include it again); the solve re-runs.</p>
+<p class="muted small">Dashed line: overall RMS (inliers). Red dot: the frame has rejected corners. Click a bar to exclude that frame (or include it again); the solve re-runs.</p>
 
 <style>
   .chart {
@@ -80,6 +90,9 @@
   }
   .high .fill {
     fill: var(--warn);
+  }
+  .rejdot {
+    fill: var(--bad);
   }
   .stub {
     fill: var(--line-strong);

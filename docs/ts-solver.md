@@ -45,6 +45,6 @@ OpenCV was run with its default stopping rule (30 iterations, which MRCalibratio
 ## Not done yet
 - Fisheye models and the splined stereographic model (Phase 2). They plug in through `LensModel`; the spline will want a sparse intrinsics Jacobian.
 - Board-warp parameters in the joint solve (Phase 2).
-- Outlier rejection inside the solve (Phase 2).
+- ~~Outlier rejection inside the solve (Phase 2).~~ Done: `outlierSigma` option, per-view kσ thresholds (see the plan's Phase 2 notes).
 - Regularisation for degenerate models (the OPENCV8 valley above). mrcal regularises its distortion terms lightly.
 - Projection uncertainty over the image from the covariance (Phase 3).

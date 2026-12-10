@@ -30,6 +30,8 @@ export const MIN_CORNERS = 8;
 export const session = $state({
   target: { ...DEFAULT_TARGET } as CharucoTarget,
   model: "opencv5" as ModelName,
+  /** Reject corners with residuals above k sigma (0 = off). */
+  outlierSigma: 5,
   frames: [] as Frame[],
   result: null as CalibrationOutput | null,
   /** solveKey() of the inputs that produced `result`. */
@@ -59,6 +61,7 @@ export const imageSize = (): [number, number] | null => {
 export const solveKey = () =>
   [
     session.model,
+    session.outlierSigma,
     session.target.squaresX,
     session.target.squaresY,
     session.target.squareMm,
