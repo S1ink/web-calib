@@ -158,3 +158,23 @@ describe("central pinhole", async () => {
     expect(cy).toBeCloseTo(480, 3);
   });
 });
+
+describe("capture guide helpers", async () => {
+  const { ninth, regionName, boardFill, cornersPerNinth, uncertainRegions } = await import("./captureGuide");
+  it("names image regions and measures the board", () => {
+    expect(regionName(ninth(10, 10, 1200, 900))).toBe("top-left");
+    expect(regionName(ninth(600, 450, 1200, 900))).toBe("centre");
+    expect(regionName(ninth(1199, 899, 1200, 900))).toBe("bottom-right");
+    expect(boardFill([0, 0, 600, 450], 1200, 900)).toBeCloseTo(0.25);
+    expect(cornersPerNinth([{ corners: [10, 10, 1190, 890, 20, 20], width: 1200, height: 900 }])).toEqual([2, 0, 0, 0, 0, 0, 0, 0, 1]);
+  });
+  it("ranks the regions above the threshold by their worst cell", () => {
+    const cols = 6, rows = 3;
+    const inf = new Array(cols * rows).fill(0.3);
+    inf[0] = 4; // top-left
+    inf[cols * rows - 1] = 1.5; // bottom-right
+    inf[cols + 3] = NaN; // centre: could not unproject, counts as bad
+    const r = { imageSize: [1200, 900], uncertainty: { cols, rows, infinity: inf } } as never;
+    expect(uncertainRegions(r, 1).map((x) => regionName(x.k))).toEqual(["centre", "top-left", "bottom-right"]);
+  });
+});

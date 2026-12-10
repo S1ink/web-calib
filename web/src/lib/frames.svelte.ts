@@ -109,9 +109,8 @@ export async function loadSampleImages() {
 
 export const MIN_FRAMES = 5;
 
-/** Solve with the included frames. Returns false if there are not enough frames. */
 /** Views and settings for the solver, from the given frames. */
-function solverInput(frames: Frame[]): Omit<CalibrationInput, "model"> {
+export function solverInput(frames: Frame[]): Omit<CalibrationInput, "model"> {
   const target = $state.snapshot(session.target);
   return {
     imageSize: [frames[0].width, frames[0].height],
@@ -149,6 +148,7 @@ export async function compareModels(): Promise<void> {
   }
 }
 
+/** Solve with the included frames. Returns false if there are not enough frames. */
 export async function solve(): Promise<boolean> {
   const frames = includedFrames();
   if (frames.length < MIN_FRAMES) {

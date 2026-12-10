@@ -75,8 +75,9 @@ Data flow: capture/upload → detect corners (OpenCV.js or Pyodide) → keep onl
 - Done when: uncertainty matches mrcal on the same synthetic data within about 10%
 
 ### Phase 4: Capture assistant (mrcal feature 8)
-- [ ] Live guidance from the current uncertainty map: "move closer", "tilt more", "cover the top-left"
-- [ ] Auto-capture when a new pose adds information (pose differs enough or uncertainty drops)
+- [x] Live guidance from the current uncertainty map: hints under the video ("put the board in the top-left (up to 3.6 px)", "tilt more" from the solved poses, "bring it closer" from how much of the image the board fills), and an "Aim here" box on the video. The calibration re-solves in the background while capturing.
+- [x] Live score of the view in front of the camera (`calib/guidance.ts`, `workers/guide.worker.ts`): its tilt, distance, and how much it would cut the lens uncertainty, from the information it adds with its own pose marginalised out (no re-solve). Predicted vs. re-solved matches to 0.1% (median), Spearman 0.99 over 33 candidate views.
+- [x] Auto-capture (on by default): before 5 views, when ≥30% of the board lands on new parts of the image; after, when the view would cut the uncertainty by ≥5%. Only while the board is held still, 1.5 s apart, never while the previous capture is still being detected or solved. Tested in headless Brave with the sample images as a fake camera: 5 coverage captures, then captures of the high-gain views (−10 to −16%), straight-on and far views skipped (−1 to −3%); top-left uncertainty 5.9 → 2.5 px.
 - [ ] Data-collection simulator page using the synthetic generator (distance / tilt / frame-count study)
 
 ### Phase 5: Robots and multiple cameras
@@ -85,7 +86,7 @@ Data flow: capture/upload → detect corners (OpenCV.js or Pyodide) → keep onl
 - [ ] Optional: live robot poses via rosbridge (watch out for mixed-content: wss:// needed)
 
 ### Phase 6: Extras
-- [ ] Export `.cameramodel` (mrcal format) and convert to OpenCV models
+- [x] Export `.cameramodel` (mrcal format); converting to OpenCV models still to do
 - [ ] More lens models (CAHVOR(E), lat/lon for stereo rectification)
 - [ ] mrgingham compiled to WASM (better chessboard detection with per-corner quality weights)
 - [ ] PWA/offline cache for the large WASM files
@@ -112,7 +113,7 @@ Data flow: capture/upload → detect corners (OpenCV.js or Pyodide) → keep onl
 
 ## Next session: start here
 Phases 0 and 1 are mostly done (see the Phase 1 status lines). Next steps:
-1. **Phase 4, capture assistant:** use the uncertainty map live while capturing ("cover the top-left", auto-capture when a pose adds information). The static hint on the Calibrate step is the first piece.
+1. Try the capture assistant with a real board (iPad) and the IMX179s: tune MIN_GAIN (5%) and the stillness test on real hand-held video; the guidance score leaves out the board-pose terms of the map's uncertainty, so check the ranking still holds there.
 2. Rest of Phase 3: valid-intrinsics region export, calibration comparison (two sessions or A/B split, fit the rotation, map the projection difference), HTML report.
 3. Splined model with more data: re-run the comparison once the capture assistant has filled the corners.
 4. Checkerboard targets: Pyodide `findChessboardCornersSB` on uploads, or a custom OpenCV.js build.

@@ -330,3 +330,42 @@ describe("projection uncertainty (mrcal mean-pcam)", async () => {
     });
   }
 });
+
+describe("capture guidance (information gain of a view)", async () => {
+  const { guideContext, evaluateView } = await import("./guidance");
+  it("predicts the improvement of adding a view, and ranks views like a re-solve does", { timeout: 60000 }, () => {
+    const fixture = loadFixture("wide");
+    const all = fixtureViews(fixture);
+    const size = fixture.image_size as [number, number];
+    const model = new OpenCVModel(5);
+    const base = all.slice(0, 8);
+    // The prediction holds the pixel noise fixed, so the re-solve uses the same sigma: this compares information.
+    let sigma = 0;
+    const solve = (vs: View[]) => {
+      const r = calibrate(vs, { model, imageSize: size });
+      sigma ||= r.rms / Math.SQRT2;
+      return guideContext(vs, model, r.params, r.poses, size, sigma);
+    };
+    const g = solve(base);
+    const rows: [number, number][] = [];
+    for (const cand of [...all.slice(8), base[0]]) {
+      const ev = evaluateView(g, cand)!;
+      const actual = solve([...base, cand]).before;
+      rows.push([ev.after, actual]);
+    }
+    // predicted vs re-solved uncertainty proxy (the re-solve also moves sigma and the lens slightly)
+    const rel = rows.map(([p, a]) => Math.abs(p / a - 1));
+    console.log(`guidance: before ${g.before.toFixed(3)} px; predicted/re-solved after: ${rows.map(([p, a]) => `${p.toFixed(3)}/${a.toFixed(3)}`).join(" ")}`);
+    // rank agreement (Spearman) between predicted and actual
+    const rank = (xs: number[]) => { const o = xs.map((x, i) => [x, i] as const).sort((a, b) => a[0] - b[0]); const r = new Array(xs.length); o.forEach(([, i], k) => (r[i] = k)); return r; };
+    const rp = rank(rows.map((r) => r[0])), ra = rank(rows.map((r) => r[1]));
+    const n = rows.length;
+    const rho = 1 - (6 * rp.reduce((s, x, i) => s + (x - ra[i]) ** 2, 0)) / (n * (n * n - 1));
+    console.log(`guidance: Spearman rho ${rho.toFixed(3)}, median |pred/actual - 1| ${rel.sort((a, b) => a - b)[Math.floor(n / 2)].toFixed(3)}`);
+    expect(rho).toBeGreaterThan(0.7);
+    // a repeat of a view already in the solve adds less than the typical new view
+    const dupGain = 1 - rows[rows.length - 1][0] / g.before;
+    const gains = rows.slice(0, -1).map(([p]) => 1 - p / g.before).sort((a, b) => a - b);
+    expect(dupGain).toBeLessThan(gains[Math.floor(gains.length / 2)]);
+  });
+});
