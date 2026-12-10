@@ -214,6 +214,7 @@ export async function sessionZip(): Promise<Uint8Array> {
     created: new Date().toISOString(),
     target,
     medium: session.medium,
+    camera: session.camera,
     frames,
     result: r
       ? {

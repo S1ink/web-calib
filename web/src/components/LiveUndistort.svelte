@@ -3,7 +3,8 @@
   import { onDestroy } from "svelte";
   import { lensModelFromName } from "../calib/models";
   import type { CalibrationOutput } from "../lib/calibration";
-  import { listCameras, onVideoFrames, openCamera, type CameraInfo } from "../lib/camera";
+  import { cameraErrorText, closeCamera, listCameras, onVideoFrames, openCamera, type CameraChoice, type CameraInfo } from "../lib/camera";
+  import { session } from "../lib/session.svelte";
   import { GlUndistorter } from "../lib/glUndistort";
   import { buildUndistortMap } from "../lib/undistort";
 
@@ -18,8 +19,10 @@
   let error = $state<string | null>(null);
   let info = $state<CameraInfo | null>(null);
   let size = $state<[number, number] | null>(null);
-  let devices = $state<MediaDeviceInfo[]>([]);
-  let deviceId = $state("");
+  let devices = $state<CameraChoice[]>([]);
+  // Default to the camera the frames were captured with.
+  let deviceId = $state(session.camera?.deviceId ?? "");
+  let starting = $state(false);
   let split = $state(0);
   let zoom = $state(1);
   let grid = $state(true);
@@ -30,24 +33,28 @@
   let scale = $derived(size ? size[0] / calib[0] : 1);
 
   async function start() {
+    if (starting) return;
+    stop();
+    starting = true;
     error = null;
     try {
+      if (deviceId && !(await listCameras()).some((d) => d.deviceId === deviceId)) deviceId = "";
       const cam = await openCamera(deviceId || undefined, { width: calib[0], height: calib[1] });
       stream = cam.stream;
       info = cam.info;
+      deviceId = cam.info.deviceId;
       video!.srcObject = stream;
       await video!.play();
       const w = video!.videoWidth, h = video!.videoHeight;
       if (Math.abs(w / h - calib[0] / calib[1]) > 0.01) {
-        error = `The camera gives ${w} × ${h}, but the calibration is for ${calib[0]} × ${calib[1]}: a different aspect ratio crops the sensor differently, so the calibration does not apply. Pick the camera and resolution you calibrated with.`;
+        const which = session.camera ? ` The frames were captured with ${session.camera.label}.` : "";
+        error = `${cam.info.label} gives ${w} × ${h}, but the calibration is for ${calib[0]} × ${calib[1]}: a different shape means a different part of the sensor, so the calibration does not apply. Pick the camera you calibrated with.${which}`;
         stop();
         return;
       }
       size = [w, h];
       gl ??= new GlUndistorter(canvas!);
       running = true;
-      devices = await listCameras();
-      deviceId ||= cam.info.deviceId;
       let frames = 0;
       let t0 = performance.now();
       stopFrames = onVideoFrames(video!, () => {
@@ -62,16 +69,21 @@
         }
       });
     } catch (e) {
-      error = (e as Error).name === "NotAllowedError" ? "Camera permission was denied." : String((e as Error).message ?? e);
+      if ((e as Error).name !== "AbortError") error = cameraErrorText(e);
       stop();
+    } finally {
+      starting = false;
+      // List the cameras even after a failure, so another one can be picked.
+      devices = await listCameras().catch(() => devices);
     }
   }
 
   function stop() {
     stopFrames?.();
     stopFrames = null;
-    stream?.getTracks().forEach((t) => t.stop());
+    closeCamera();
     stream = null;
+    if (video) video.srcObject = null;
     running = false;
     fps = 0;
   }
@@ -115,11 +127,11 @@
   {#if running}
     <button type="button" onclick={stop}>Stop camera</button>
   {:else}
-    <button type="button" class="primary" onclick={start}>Start live view</button>
+    <button type="button" class="primary" onclick={start} disabled={starting}>{starting ? "Starting…" : "Start live view"}</button>
   {/if}
   {#if devices.length > 1}
-    <select bind:value={deviceId} onchange={() => { stop(); start(); }} aria-label="Camera">
-      {#each devices as d, i}<option value={d.deviceId}>{d.label || `Camera ${i + 1}`}</option>{/each}
+    <select bind:value={deviceId} onchange={start} disabled={starting} aria-label="Camera">
+      {#each devices as d}<option value={d.deviceId}>{d.label}</option>{/each}
     </select>
   {/if}
   <label>
@@ -137,7 +149,7 @@
 {#if error}<p class="error-text">{error}</p>{/if}
 {#if running && size && info}
   <p class="muted small">
-    {size[0]} × {size[1]}{scale !== 1 ? ` (calibration at ${calib[0]} × ${calib[1]}, scaled ${scale.toFixed(3)}×)` : ""},
+    {info.label}: {size[0]} × {size[1]}{scale !== 1 ? ` (calibration at ${calib[0]} × ${calib[1]}, scaled ${scale.toFixed(3)}×)` : ""},
     focus {info.focus}, {fps.toFixed(0)} fps, map built in {mapMs.toFixed(0)} ms.
   </p>
 {/if}

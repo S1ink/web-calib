@@ -5,43 +5,51 @@
   import { session } from "../lib/session.svelte";
   import { addImages } from "../lib/frames.svelte";
   import { vision } from "../lib/vision";
-  import { listCameras, openCamera } from "../lib/camera";
+  import { cameraErrorText, closeCamera, listCameras, openCamera, type CameraChoice, type CameraInfo } from "../lib/camera";
 
   let video = $state<HTMLVideoElement>();
   let overlay = $state<HTMLCanvasElement>();
   let stream: MediaStream | null = null;
   let running = $state(false);
   let error = $state<string | null>(null);
-  let settings = $state<{ width: number; height: number; focus: string } | null>(null);
+  let settings = $state<CameraInfo | null>(null);
+  let starting = $state(false);
   let liveCorners = $state(0);
   let capturing = $state(false);
-  let devices = $state<MediaDeviceInfo[]>([]);
+  let devices = $state<CameraChoice[]>([]);
   let deviceId = $state<string>("");
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   async function start() {
+    if (starting) return;
+    stop();
+    starting = true;
     error = null;
     try {
       const cam = await openCamera(deviceId || undefined);
       stream = cam.stream;
-      settings = { width: cam.info.width, height: cam.info.height, focus: cam.info.focus };
+      settings = cam.info;
+      deviceId = cam.info.deviceId;
       video!.srcObject = stream;
       await video!.play();
       running = true;
-      devices = await listCameras();
-      deviceId ||= cam.info.deviceId;
       loop();
     } catch (e) {
-      error = (e as Error).name === "NotAllowedError" ? "Camera permission was denied." : String((e as Error).message ?? e);
+      if ((e as Error).name !== "AbortError") error = cameraErrorText(e);
       stop();
+    } finally {
+      starting = false;
+      // List the cameras even after a failure, so another one can be picked.
+      devices = await listCameras().catch(() => devices);
     }
   }
 
   function stop() {
     if (timer) clearTimeout(timer);
     timer = null;
-    stream?.getTracks().forEach((t) => t.stop());
+    closeCamera();
     stream = null;
+    if (video) video.srcObject = null;
     running = false;
     liveCorners = 0;
   }
@@ -79,6 +87,7 @@
       const canvas = new OffscreenCanvas(video.videoWidth, video.videoHeight);
       canvas.getContext("2d")!.drawImage(video, 0, 0);
       const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.95 });
+      if (settings) session.camera = { deviceId: settings.deviceId, label: settings.label, width: video.videoWidth, height: video.videoHeight };
       const n = session.frames.filter((f) => f.source === "webcam").length + 1;
       await addImages([{ blob, name: `webcam_${String(n).padStart(2, "0")}.jpg`, source: "webcam" }]);
     } finally {
@@ -111,17 +120,17 @@
       <button onclick={stop}>Stop camera</button>
       <span class="muted small">{liveCorners} corners in view</span>
     {:else}
-      <button onclick={start}>Start camera</button>
+      <button onclick={start} disabled={starting}>{starting ? "Starting…" : "Start camera"}</button>
     {/if}
     {#if devices.length > 1}
-      <select bind:value={deviceId} onchange={() => { stop(); start(); }}>
-        {#each devices as d, i}<option value={d.deviceId}>{d.label || `Camera ${i + 1}`}</option>{/each}
+      <select bind:value={deviceId} onchange={start} disabled={starting} aria-label="Camera">
+        {#each devices as d}<option value={d.deviceId}>{d.label}</option>{/each}
       </select>
     {/if}
   </div>
   {#if settings}
     <p class="muted small">
-      {settings.width} × {settings.height}, focus {settings.focus}.
+      {settings.label}: {settings.width} × {settings.height} (its largest mode), focus {settings.focus}.
       Browsers often downscale webcams; photos from the camera itself, uploaded, can be better.
     </p>
   {/if}

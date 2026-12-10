@@ -33,6 +33,8 @@ export const session = $state({
   model: "opencv5" as ModelName,
   /** Reject corners with residuals above k sigma (0 = off). */
   outlierSigma: 5,
+  /** The webcam the captured frames came from (the live view defaults to it). */
+  camera: null as { deviceId: string; label: string; width: number; height: number } | null,
   /** Spline density (control points across) for the splined model. */
   splineNx: 12,
   frames: [] as Frame[],
